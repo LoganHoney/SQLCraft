@@ -75,6 +75,11 @@ most Flatpak desktops already have Flathub set up).
   headers, export to CSV), as text, or saved to a file, plus a Messages tab
   with `PRINT` output, row counts, and errors numbered by the line in your
   script.
+- **Object properties** (right-click a table, view, procedure or function →
+  Properties): owner, dates and settings (rows and space used for tables;
+  who a procedure or function runs as), who can use it (grant, deny or
+  revoke), the row-level security policies on a table, and extended
+  properties, which you can add, change or delete.
 - **Security:** create and edit logins, database users, and server and
   database roles: passwords and password policy, server roles, which databases
   a login can open and its roles there, owned schemas, and GRANT / DENY /

@@ -1787,6 +1787,7 @@ impl App {
             Target::ServerRole(_) => vec![Kind::ServerRolesFolder],
             Target::User { db, .. } => vec![Kind::UsersFolder { db: db.clone() }],
             Target::DbRole { db, .. } => vec![Kind::DbRolesFolder { db: db.clone() }],
+            Target::Object { .. } => Vec::new(),
         };
         let mut ids = Vec::new();
         if let Some(s) = self.server(server) {

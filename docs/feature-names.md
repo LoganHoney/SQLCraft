@@ -61,6 +61,7 @@ The general reasons, referred to below:
 | Windows authentication / SQL Server authentication (new login) | Windows account / SQL Server login with a password | Plainer |
 | SQL Server authentication (status page) | Password sign-in | Plainer |
 | "Blue" colour theme (Visual Studio's) | "Slate", with new colours | Own colours; all three themes (Dark, Light, Slate) use our own plum-based palettes with text at 4.5:1 contrast or better |
+| Table / View / Stored Procedure / Function Properties - *x*, pages Security Predicates / Extended Properties | Table: *schema.x* (and View:, Procedure:, Function:), pages Row Security (tables only) / Extended Properties | Own words; the General page labels say what each setting does ("Bound to its tables (schema binding)", "Runs as", "New plan every run (recompile)") |
 | .desktop GenericName "SQL Server Management Studio", keyword "SSMS" | "SQL Server Tool", keyword removed | Trademark |
 
 Not-yet-built features that the other tool shows greyed out (activity
@@ -81,6 +82,10 @@ factually, not as names for our own features:
   logins; shown read-only.
 - **Windows**, **NTLM**, **Active Directory**, **Kerberos**: the sign-in
   methods, named so an administrator knows which protocol is used.
+- **Row-level security**, **security policy**, **extended properties**: SQL
+  Server's own names for these features (`CREATE SECURITY POLICY`,
+  `sp_addextendedproperty`), used for the object dialog's "Row Security" and
+  "Extended Properties" pages so administrators can match them to the T-SQL.
 - SQL keywords and catalog terms (`GRANT`, `DENY`, `CREATE`, schema, role,
   login, user, `dbo`, `public`) are part of the language, not product names.
 - Generic words such as Properties, Connect to Server, New Query, Execute and

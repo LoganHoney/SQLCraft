@@ -960,7 +960,13 @@ fn object_menu(ui: &mut egui::Ui, server: u64, node: &Node, actions: &mut Vec<Ac
         actions.push(Action::Refresh { server, node: node.id });
     }
     if ui.button("Properties").clicked() {
-        actions.push(Action::ShowProperties);
+        match security::ObjKind::from_word(what) {
+            Some(kind) => {
+                let target = Target::Object { db: db.clone(), schema: schema.clone(), name: name.clone(), kind };
+                actions.push(Action::Security { server, target });
+            }
+            None => actions.push(Action::ShowProperties),
+        }
     }
     true
 }

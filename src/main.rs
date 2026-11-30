@@ -25,15 +25,29 @@ mod ui;
 /// gets the right icon and taskbar grouping.
 const APP_ID: &str = "io.github.loganhoney.SQLCraft";
 
+/// The window and taskbar icon; without one, eframe shows its own logo.
+/// Made from the SVG by `tools/render-icon.py`.
+const ICON: &[u8] = include_bytes!("../flatpak/icons/256x256.png");
+
 fn main() -> eframe::Result {
     kerberos::prepare_config();
-    let options = eframe::NativeOptions {
-        viewport: eframe::egui::ViewportBuilder::default()
-            .with_title("SQLCraft")
-            .with_app_id(APP_ID)
-            .with_inner_size([1280.0, 800.0])
-            .with_min_inner_size([640.0, 400.0]),
-        ..Default::default()
-    };
+    let mut viewport = eframe::egui::ViewportBuilder::default()
+        .with_title("SQLCraft")
+        .with_app_id(APP_ID)
+        .with_inner_size([1280.0, 800.0])
+        .with_min_inner_size([640.0, 400.0]);
+    if let Ok(icon) = eframe::icon_data::from_png_bytes(ICON) {
+        viewport = viewport.with_icon(icon);
+    }
+    let options = eframe::NativeOptions { viewport, ..Default::default() };
     eframe::run_native("SQLCraft", options, Box::new(|cc| Ok(Box::new(app::App::new(cc)?))))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn icon_decodes() {
+        let icon = eframe::icon_data::from_png_bytes(super::ICON).unwrap();
+        assert_eq!((icon.width, icon.height), (256, 256));
+    }
 }

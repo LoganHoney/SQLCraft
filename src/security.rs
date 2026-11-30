@@ -222,6 +222,7 @@ pub enum Target {
     ServerRole(Option<String>),
     User { db: String, name: Option<String> },
     DbRole { db: String, name: Option<String> },
+    Object { db: String, schema: String, name: String, kind: ObjKind },
 }
 
 impl Target {
@@ -235,6 +236,7 @@ impl Target {
             Target::User { name: Some(n), .. } => format!("Database User: {n}"),
             Target::DbRole { name: None, .. } => "New Database Role".into(),
             Target::DbRole { name: Some(n), .. } => format!("Database Role: {n}"),
+            Target::Object { schema, name, kind, .. } => format!("{}: {schema}.{name}", kind.noun()),
         }
     }
 }
@@ -243,6 +245,7 @@ pub enum Form {
     Login(LoginForm),
     User(UserForm),
     Role(RoleForm),
+    Object(ObjectForm),
 }
 
 impl Form {
@@ -252,6 +255,8 @@ impl Form {
             Form::User(_) => &["General", "Schemas Owned", "Roles", "Permissions"],
             Form::Role(r) if r.fixed => &["General"],
             Form::Role(_) => &["General", "Permissions"],
+            Form::Object(f) if f.kind == ObjKind::Table => &["General", "Permissions", "Row Security", "Extended Properties"],
+            Form::Object(_) => &["General", "Permissions", "Extended Properties"],
         }
     }
 
@@ -260,6 +265,7 @@ impl Form {
             Form::Login(f) => f.steps(),
             Form::User(f) => f.steps(),
             Form::Role(f) => f.steps(),
+            Form::Object(f) => f.steps(),
         }
     }
 
@@ -412,6 +418,7 @@ pub fn load_sql(target: &Target) -> String {
         Target::User { db, name } => user_load_sql(db, name.as_deref().unwrap_or("")),
         Target::DbRole { db, name } => db_role_load_sql(db, name.as_deref().unwrap_or("")),
         Target::ServerRole(name) => server_role_load_sql(name.as_deref().unwrap_or("")),
+        Target::Object { db, schema, name, kind } => object_load_sql(db, schema, name, *kind),
     }
 }
 
@@ -421,6 +428,7 @@ pub fn parse(target: &Target, tables: &[Table]) -> Result<Form, String> {
         Target::User { db, name } => parse_user(db, name.as_deref(), tables).map(Form::User),
         Target::DbRole { db, name } => parse_role(Some(db), name.as_deref(), tables).map(Form::Role),
         Target::ServerRole(name) => parse_role(None, name.as_deref(), tables).map(Form::Role),
+        Target::Object { db, schema, name, kind } => parse_object(db, schema, name, *kind, tables).map(Form::Object),
     }
 }
 
@@ -945,6 +953,398 @@ impl RoleForm {
     }
 }
 
+// ----- Tables, views, procedures and functions -----------------------------------
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ObjKind {
+    Table,
+    View,
+    Procedure,
+    Function,
+}
+
+impl ObjKind {
+    /// From the tree's `TABLE` / `VIEW` / `PROCEDURE` / `FUNCTION`.
+    pub fn from_word(what: &str) -> Option<Self> {
+        Some(match what {
+            "TABLE" => ObjKind::Table,
+            "VIEW" => ObjKind::View,
+            "PROCEDURE" => ObjKind::Procedure,
+            "FUNCTION" => ObjKind::Function,
+            _ => return None,
+        })
+    }
+
+    pub fn noun(self) -> &'static str {
+        match self {
+            ObjKind::Table => "Table",
+            ObjKind::View => "View",
+            ObjKind::Procedure => "Procedure",
+            ObjKind::Function => "Function",
+        }
+    }
+
+    /// `@level1type` for the extended property procedures.
+    fn level1(self) -> &'static str {
+        match self {
+            ObjKind::Table => "TABLE",
+            ObjKind::View => "VIEW",
+            ObjKind::Procedure => "PROCEDURE",
+            ObjKind::Function => "FUNCTION",
+        }
+    }
+
+    /// `sys.objects.type` codes, as a T-SQL list.
+    fn types(self) -> &'static str {
+        match self {
+            ObjKind::Table => "'U'",
+            ObjKind::View => "'V'",
+            ObjKind::Procedure => "'P','PC','X','RF'",
+            ObjKind::Function => "'FN','IF','TF','FS','FT','AF'",
+        }
+    }
+}
+
+/// Permissions that mean something for this kind of object.
+fn applies(kind: ObjKind, table_valued: bool, permission: &str) -> bool {
+    const ANY: &[&str] = &["ALTER", "CONTROL", "TAKE OWNERSHIP", "VIEW DEFINITION"];
+    const DATA: &[&str] = &["SELECT", "INSERT", "UPDATE", "DELETE", "REFERENCES"];
+    if ANY.contains(&permission) {
+        return true;
+    }
+    match kind {
+        ObjKind::Table | ObjKind::View => DATA.contains(&permission) || permission == "VIEW CHANGE TRACKING",
+        ObjKind::Procedure => permission == "EXECUTE",
+        ObjKind::Function if table_valued => DATA.contains(&permission),
+        ObjKind::Function => permission == "EXECUTE" || permission == "REFERENCES",
+    }
+}
+
+/// One explicit permission on the object, for one user or role.
+#[derive(Clone, Debug)]
+pub struct ObjPerm {
+    pub grantee: String,
+    pub grantor: String,
+    pub perm: Perm,
+}
+
+/// A row-level security predicate on a table (read-only).
+#[derive(Clone, Debug)]
+pub struct RowFilter {
+    pub policy: String,
+    pub kind: String,
+    pub operation: String,
+    pub predicate: String,
+    pub enabled: bool,
+}
+
+/// An extended property; `original` is `None` for one added in the dialog.
+#[derive(Clone, Debug)]
+pub struct ExtProp {
+    pub name: String,
+    pub original: Option<String>,
+    pub value: String,
+    pub delete: bool,
+}
+
+pub struct ObjectForm {
+    pub kind: ObjKind,
+    pub db: String,
+    pub schema: String,
+    pub name: String,
+    /// (label, value) rows for the General page.
+    pub general: Vec<(&'static str, String)>,
+    pub perms: Vec<ObjPerm>,
+    /// Column-level permissions exist but are not listed.
+    pub column_perms: usize,
+    /// Users and roles that can be granted permissions.
+    pub principals: Vec<String>,
+    /// Permissions that apply to this object.
+    pub builtin: Vec<String>,
+    pub filters: Vec<RowFilter>,
+    pub props: Vec<ExtProp>,
+}
+
+/// Runs in the object's database so OBJECTPROPERTY and the catalog views
+/// see it. `@t` is filled in with the kind's type codes.
+const OBJECT_LOAD: &str = "SET NOCOUNT ON;
+DECLARE @id int = (SELECT o.object_id FROM sys.objects o JOIN sys.schemas s ON s.schema_id = o.schema_id
+    WHERE s.name = @s AND o.name = @n AND o.type IN (@t));
+SELECT s.name AS schema_name, o.name, o.type_desc, COALESCE(op.name, so.name) AS owner,
+    CONVERT(varchar(19), o.create_date, 120) AS created, CONVERT(varchar(19), o.modify_date, 120) AS modified,
+    CAST(o.is_ms_shipped AS int) AS is_system,
+    CAST(m.uses_ansi_nulls AS int) AS ansi_nulls, CAST(m.uses_quoted_identifier AS int) AS quoted_identifier,
+    CAST(m.is_schema_bound AS int) AS schema_bound, CAST(m.is_recompiled AS int) AS recompile,
+    CAST(m.null_on_null_input AS int) AS null_on_null, CAST(m.execute_as_principal_id AS int) AS execute_as, ep.name AS execute_as_name,
+    CAST(OBJECTPROPERTY(@id, N'IsEncrypted') AS int) AS encrypted, CAST(v.with_check_option AS int) AS check_option,
+    CAST(t.uses_ansi_nulls AS int) AS table_ansi_nulls, t.lock_escalation_desc, CAST(t.is_replicated AS int) AS replicated,
+    OBJECTPROPERTY(@id, N'TableTemporalType') AS temporal, OBJECTPROPERTY(@id, N'TableIsMemoryOptimized') AS memory_optimized,
+    OBJECTPROPERTY(@id, N'ExecIsStartup') AS startup,
+    (SELECT SUM(p.rows) FROM sys.partitions p WHERE p.object_id = @id AND p.index_id IN (0, 1)) AS row_count,
+    (SELECT SUM(a.total_pages) * 8 FROM sys.partitions p JOIN sys.allocation_units a
+        ON (a.type IN (1, 3) AND a.container_id = p.hobt_id) OR (a.type = 2 AND a.container_id = p.partition_id)
+        WHERE p.object_id = @id) AS space_kb
+FROM sys.objects o JOIN sys.schemas s ON s.schema_id = o.schema_id
+LEFT JOIN sys.sql_modules m ON m.object_id = o.object_id
+LEFT JOIN sys.views v ON v.object_id = o.object_id
+LEFT JOIN sys.tables t ON t.object_id = o.object_id
+LEFT JOIN sys.database_principals op ON op.principal_id = o.principal_id
+LEFT JOIN sys.database_principals so ON so.principal_id = s.principal_id
+LEFT JOIN sys.database_principals ep ON ep.principal_id = m.execute_as_principal_id
+WHERE o.object_id = @id;
+SELECT g.name AS grantee, gr.name AS grantor, p.permission_name, p.state, p.minor_id
+FROM sys.database_permissions p
+JOIN sys.database_principals g ON g.principal_id = p.grantee_principal_id
+LEFT JOIN sys.database_principals gr ON gr.principal_id = p.grantor_principal_id
+WHERE p.class = 1 AND p.major_id = @id ORDER BY g.name, p.permission_name;
+SELECT name FROM sys.database_principals WHERE type IN ('S','U','G','E','X','R','C','K')
+    AND is_fixed_role = 0 AND name NOT IN (N'dbo', N'guest', N'sys', N'INFORMATION_SCHEMA') ORDER BY name;
+SELECT permission_name FROM sys.fn_builtin_permissions(N'OBJECT') ORDER BY permission_name;
+IF OBJECT_ID(N'sys.security_predicates') IS NOT NULL
+    EXEC sp_executesql N'SELECT ps.name + N''.'' + sp.name AS policy, p.predicate_type_desc, p.operation_desc, p.predicate_definition, CAST(sp.is_enabled AS int) AS is_enabled
+        FROM sys.security_predicates p JOIN sys.security_policies sp ON sp.object_id = p.object_id
+        JOIN sys.schemas ps ON ps.schema_id = sp.schema_id WHERE p.target_object_id = @id ORDER BY policy, p.security_predicate_id', N'@id int', @id = @id;
+ELSE
+    SELECT CAST(NULL AS nvarchar(300)) AS policy, CAST(NULL AS nvarchar(60)) AS predicate_type_desc, CAST(NULL AS nvarchar(60)) AS operation_desc,
+        CAST(NULL AS nvarchar(max)) AS predicate_definition, 0 AS is_enabled WHERE 1 = 0;
+SELECT name, CONVERT(nvarchar(4000), value) AS value FROM sys.extended_properties
+WHERE class = 1 AND major_id = @id AND minor_id = 0 ORDER BY name;";
+
+fn object_load_sql(db: &str, schema: &str, name: &str, kind: ObjKind) -> String {
+    format!(
+        "EXEC {}.sys.sp_executesql {}, N'@s sysname, @n sysname', @s = {}, @n = {};",
+        qi(db),
+        lit(&OBJECT_LOAD.replace("@t", kind.types())),
+        lit(schema),
+        lit(name)
+    )
+}
+
+fn yes_no(v: &str) -> String {
+    match v {
+        "1" => "Yes".into(),
+        "0" => "No".into(),
+        _ => "Unknown".into(),
+    }
+}
+
+/// `execute_as_principal_id`: NULL is the caller, -2 the owner.
+fn runs_as(id: &str, name: &str) -> String {
+    match id {
+        "" => "The caller".into(),
+        "-2" => "The owner".into(),
+        _ if !name.is_empty() => name.to_string(),
+        _ => "Unknown".into(),
+    }
+}
+
+/// 2048 -> "2.0 MB".
+fn size_kb(kb: &str) -> String {
+    let Ok(kb) = kb.parse::<f64>() else { return "Unknown".into() };
+    if kb < 1024.0 {
+        format!("{kb:.0} KB")
+    } else if kb < 1024.0 * 1024.0 {
+        format!("{:.1} MB", kb / 1024.0)
+    } else {
+        format!("{:.2} GB", kb / (1024.0 * 1024.0))
+    }
+}
+
+/// `SQL_TABLE_VALUED_FUNCTION` -> "SQL table-valued function".
+fn type_text(type_desc: &str) -> String {
+    let s = type_desc.to_lowercase().replace('_', " ").replace("table valued", "table-valued");
+    s.replacen("sql ", "SQL ", 1).replacen("clr ", "CLR ", 1)
+}
+
+fn general_rows(kind: ObjKind, db: &str, g: &dyn Fn(&str) -> String) -> Vec<(&'static str, String)> {
+    let mut rows = vec![
+        ("Name", g("name")),
+        ("Schema", g("schema_name")),
+        ("Owner", g("owner")),
+        ("Database", db.to_string()),
+        ("Created", g("created")),
+        ("Last changed", g("modified")),
+        ("Built in (system object)", yes_no(&g("is_system"))),
+    ];
+    match kind {
+        ObjKind::Table => {
+            let rows_text = if g("row_count").is_empty() { "Unknown".into() } else { g("row_count") };
+            let temporal = match g("temporal").as_str() {
+                "0" => "No".into(),
+                "1" => "This is a history table".into(),
+                "2" => "Yes".into(),
+                _ => "Unknown".into(),
+            };
+            rows.extend([
+                ("Rows", rows_text),
+                ("Space used", size_kb(&g("space_kb"))),
+                ("Keeps history (system-versioned)", temporal),
+                ("Kept in memory (memory-optimized)", yes_no(&g("memory_optimized"))),
+                ("Lock escalation", g("lock_escalation_desc").to_lowercase()),
+                ("Replicated", yes_no(&g("replicated"))),
+                ("ANSI NULLs when created", yes_no(&g("table_ansi_nulls"))),
+            ]);
+        }
+        ObjKind::View => rows.extend([
+            ("Definition hidden (encrypted)", yes_no(&g("encrypted"))),
+            ("Bound to its tables (schema binding)", yes_no(&g("schema_bound"))),
+            ("Rows must match the view (check option)", yes_no(&g("check_option"))),
+            ("ANSI NULLs when created", yes_no(&g("ansi_nulls"))),
+            ("Quoted identifiers when created", yes_no(&g("quoted_identifier"))),
+        ]),
+        ObjKind::Procedure => rows.extend([
+            ("Type", type_text(&g("type_desc"))),
+            ("Runs as", runs_as(&g("execute_as"), &g("execute_as_name"))),
+            ("Definition hidden (encrypted)", yes_no(&g("encrypted"))),
+            ("New plan every run (recompile)", yes_no(&g("recompile"))),
+            ("Runs when the server starts", yes_no(&g("startup"))),
+            ("ANSI NULLs when created", yes_no(&g("ansi_nulls"))),
+            ("Quoted identifiers when created", yes_no(&g("quoted_identifier"))),
+        ]),
+        ObjKind::Function => rows.extend([
+            ("Type", type_text(&g("type_desc"))),
+            ("Runs as", runs_as(&g("execute_as"), &g("execute_as_name"))),
+            ("Definition hidden (encrypted)", yes_no(&g("encrypted"))),
+            ("Bound to its tables (schema binding)", yes_no(&g("schema_bound"))),
+            ("NULL in gives NULL out (skips the body)", yes_no(&g("null_on_null"))),
+            ("ANSI NULLs when created", yes_no(&g("ansi_nulls"))),
+            ("Quoted identifiers when created", yes_no(&g("quoted_identifier"))),
+        ]),
+    }
+    rows
+}
+
+fn parse_object(db: &str, schema: &str, name: &str, kind: ObjKind, tables: &[Table]) -> Result<ObjectForm, String> {
+    let info = table(tables, 0)?;
+    if info.rows.is_empty() {
+        let noun = kind.noun().to_lowercase();
+        return Err(format!("This {noun} no longer exists, or you do not have permission to see it."));
+    }
+    let g = |c: &str| info.get(0, c).to_string();
+    let general = general_rows(kind, db, &g);
+    let type_desc = g("type_desc");
+    let table_valued = type_desc.contains("TABLE_VALUED");
+    let p = table(tables, 1)?;
+    let mut perms = Vec::new();
+    let mut column_perms = 0;
+    for r in 0..p.rows.len() {
+        if p.get(r, "minor_id") != "0" {
+            column_perms += 1;
+            continue;
+        }
+        let state = PermState::from_code(p.get(r, "state"));
+        perms.push(ObjPerm {
+            grantee: p.get(r, "grantee").to_string(),
+            grantor: p.get(r, "grantor").to_string(),
+            perm: Perm {
+                on: Securable::Object { schema: schema.to_string(), name: name.to_string() },
+                permission: p.get(r, "permission_name").to_string(),
+                original: state,
+                state,
+            },
+        });
+    }
+    let principals = names(table(tables, 2)?);
+    let b = table(tables, 3)?;
+    let builtin = (0..b.rows.len())
+        .map(|r| b.get(r, "permission_name").to_string())
+        .filter(|p| applies(kind, table_valued, p))
+        .collect();
+    let f = table(tables, 4)?;
+    let filters = (0..f.rows.len())
+        .map(|r| RowFilter {
+            policy: f.get(r, "policy").to_string(),
+            kind: f.get(r, "predicate_type_desc").to_lowercase().replace('_', " "),
+            operation: f.get(r, "operation_desc").to_lowercase().replace('_', " "),
+            predicate: f.get(r, "predicate_definition").to_string(),
+            enabled: f.get(r, "is_enabled") == "1",
+        })
+        .collect();
+    let e = table(tables, 5)?;
+    let props = (0..e.rows.len())
+        .map(|r| {
+            let value = e.get(r, "value").to_string();
+            ExtProp { name: e.get(r, "name").to_string(), original: Some(value.clone()), value, delete: false }
+        })
+        .collect();
+    Ok(ObjectForm {
+        kind,
+        db: db.to_string(),
+        schema: schema.to_string(),
+        name: name.to_string(),
+        general,
+        perms,
+        column_perms,
+        principals,
+        builtin,
+        filters,
+        props,
+    })
+}
+
+impl ObjectForm {
+    /// The permission picked first in "Add a permission".
+    pub fn usual_permission(&self) -> &str {
+        if self.builtin.iter().any(|p| p == "SELECT") { "SELECT" } else { "EXECUTE" }
+    }
+
+    /// Adds a permission for `grantee` unless it is already listed.
+    pub fn add_perm(&mut self, grantee: &str, permission: &str, state: PermState) {
+        if let Some(p) = self.perms.iter_mut().find(|p| p.grantee == grantee && p.perm.permission == permission) {
+            p.perm.state = state;
+            return;
+        }
+        self.perms.push(ObjPerm {
+            grantee: grantee.to_string(),
+            grantor: String::new(),
+            perm: Perm {
+                on: Securable::Object { schema: self.schema.clone(), name: self.name.clone() },
+                permission: permission.to_string(),
+                original: PermState::None,
+                state,
+            },
+        });
+    }
+
+    pub fn steps(&self) -> Result<Vec<Step>, String> {
+        let mut steps = Vec::new();
+        for p in &self.perms {
+            steps.extend(perm_sql(&p.perm, &p.grantee).into_iter().map(|sql| in_db(&self.db, sql)));
+        }
+        let mut seen: Vec<&str> = Vec::new();
+        for p in self.props.iter().filter(|p| !(p.delete && p.original.is_none())) {
+            let name = p.name.trim();
+            if name.is_empty() {
+                return Err("Every extended property needs a name.".into());
+            }
+            if seen.contains(&name) {
+                return Err(format!("There are two extended properties called \"{name}\"."));
+            }
+            seen.push(name);
+        }
+        let target = format!(
+            "@level0type = N'SCHEMA', @level0name = {}, @level1type = N'{}', @level1name = {}",
+            lit(&self.schema),
+            self.kind.level1(),
+            lit(&self.name)
+        );
+        for p in &self.props {
+            let name = lit(p.name.trim());
+            let sql = match (&p.original, p.delete) {
+                (None, true) => continue,
+                (Some(_), true) => format!("EXEC sys.sp_dropextendedproperty @name = {name}, {target}"),
+                (None, false) => format!("EXEC sys.sp_addextendedproperty @name = {name}, @value = {}, {target}", lit(&p.value)),
+                (Some(v), false) if *v != p.value => {
+                    format!("EXEC sys.sp_updateextendedproperty @name = {name}, @value = {}, {target}", lit(&p.value))
+                }
+                _ => continue,
+            };
+            steps.push(in_db(&self.db, sql));
+        }
+        Ok(steps)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1110,5 +1510,136 @@ mod tests {
         let (db, s) = drop_script(&Target::User { db: "Shop".into(), name: Some("app".into()) }).unwrap();
         assert_eq!(db.as_deref(), Some("Shop"));
         assert_eq!(s, "USE [Shop]\nGO\nDROP USER [app]\nGO\n");
+    }
+
+    fn object_tables(info: &[(&str, &str)], builtin: &[&str]) -> Vec<Table> {
+        let cols: Vec<&str> = info.iter().map(|(c, _)| *c).collect();
+        let vals: Vec<&str> = info.iter().map(|(_, v)| *v).collect();
+        let builtin: Vec<&[&str]> = builtin.iter().map(std::slice::from_ref).collect();
+        vec![
+            t(&cols, &[&vals]),
+            t(
+                &["grantee", "grantor", "permission_name", "state", "minor_id"],
+                &[&["app_read", "dbo", "SELECT", "G", "0"], &["clerk", "dbo", "SELECT", "G", "2"]],
+            ),
+            t(&["name"], &[&["app_read"], &["clerk"], &["public"]]),
+            t(&["permission_name"], &builtin),
+            t(&["policy", "predicate_type_desc", "operation_desc", "predicate_definition", "is_enabled"], &[]),
+            t(&["name", "value"], &[&["MS_Description", "Orders view"], &["Owner team", "Sales"]]),
+        ]
+    }
+
+    const BUILTIN: &[&str] = &["ALTER", "DELETE", "EXECUTE", "RECEIVE", "SELECT", "VIEW DEFINITION"];
+
+    fn view_tables() -> Vec<Table> {
+        object_tables(
+            &[
+                ("schema_name", "dbo"),
+                ("name", "vOrders"),
+                ("type_desc", "VIEW"),
+                ("owner", "dbo"),
+                ("created", "2026-11-05 08:29:00"),
+                ("is_system", "0"),
+                ("ansi_nulls", "1"),
+                ("encrypted", "0"),
+            ],
+            BUILTIN,
+        )
+    }
+
+    #[test]
+    fn view_parse() {
+        let f = parse_object("Shop", "dbo", "vOrders", ObjKind::View, &view_tables()).unwrap();
+        assert_eq!(f.perms.len(), 1);
+        assert_eq!(f.column_perms, 1);
+        assert_eq!(f.general[0], ("Name", "vOrders".to_string()));
+        assert!(f.general.contains(&("ANSI NULLs when created", "Yes".to_string())));
+        assert!(f.general.contains(&("Quoted identifiers when created", "Unknown".to_string())));
+        assert_eq!(f.builtin, ["ALTER", "DELETE", "SELECT", "VIEW DEFINITION"]);
+        assert_eq!(f.usual_permission(), "SELECT");
+        assert!(f.steps().unwrap().is_empty());
+        let mut gone = view_tables();
+        gone[0].rows.clear();
+        let e = parse_object("Shop", "dbo", "vOrders", ObjKind::View, &gone).err().unwrap();
+        assert!(e.starts_with("This view no longer exists"), "{e}");
+    }
+
+    #[test]
+    fn view_steps() {
+        let mut f = parse_object("Shop", "dbo", "vOrders", ObjKind::View, &view_tables()).unwrap();
+        f.perms[0].perm.state = PermState::Deny;
+        f.add_perm("clerk", "SELECT", PermState::WithGrant);
+        f.props[0].value = "Open orders".into();
+        f.props[1].delete = true;
+        f.props.push(ExtProp { name: "Note".into(), original: None, value: "it's new".into(), delete: false });
+        f.props.push(ExtProp { name: "".into(), original: None, value: "".into(), delete: true });
+        let sql: Vec<String> = f.steps().unwrap().into_iter().map(|s| s.sql).collect();
+        let on = "@level0type = N'SCHEMA', @level0name = N'dbo', @level1type = N'VIEW', @level1name = N'vOrders'";
+        assert_eq!(
+            sql,
+            vec![
+                "REVOKE SELECT ON OBJECT::[dbo].[vOrders] FROM [app_read]".to_string(),
+                "DENY SELECT ON OBJECT::[dbo].[vOrders] TO [app_read]".to_string(),
+                "GRANT SELECT ON OBJECT::[dbo].[vOrders] TO [clerk] WITH GRANT OPTION".to_string(),
+                format!("EXEC sys.sp_updateextendedproperty @name = N'MS_Description', @value = N'Open orders', {on}"),
+                format!("EXEC sys.sp_dropextendedproperty @name = N'Owner team', {on}"),
+                format!("EXEC sys.sp_addextendedproperty @name = N'Note', @value = N'it''s new', {on}"),
+            ]
+        );
+        f.props.push(ExtProp { name: "Note".into(), original: None, value: "x".into(), delete: false });
+        assert!(f.steps().is_err());
+    }
+
+    #[test]
+    fn procedure_properties() {
+        let tables = object_tables(
+            &[("schema_name", "app"), ("name", "GetOrders"), ("type_desc", "SQL_STORED_PROCEDURE"), ("execute_as", "-2"), ("startup", "0")],
+            BUILTIN,
+        );
+        let mut f = parse_object("Shop", "app", "GetOrders", ObjKind::Procedure, &tables).unwrap();
+        assert_eq!(f.builtin, ["ALTER", "EXECUTE", "VIEW DEFINITION"]);
+        assert_eq!(f.usual_permission(), "EXECUTE");
+        assert!(f.general.contains(&("Type", "SQL stored procedure".to_string())));
+        assert!(f.general.contains(&("Runs as", "The owner".to_string())));
+        assert!(f.general.contains(&("Runs when the server starts", "No".to_string())));
+        f.add_perm("public", "EXECUTE", PermState::Grant);
+        f.props[0].delete = true;
+        let sql: Vec<String> = f.steps().unwrap().into_iter().map(|s| s.sql).collect();
+        assert_eq!(sql[0], "GRANT EXECUTE ON OBJECT::[app].[GetOrders] TO [public]");
+        assert!(sql[1].ends_with("@level1type = N'PROCEDURE', @level1name = N'GetOrders'"), "{}", sql[1]);
+        assert_eq!(Form::Object(f).pages().len(), 3);
+    }
+
+    #[test]
+    fn table_and_function_properties() {
+        let tables = object_tables(
+            &[("name", "Orders"), ("type_desc", "USER_TABLE"), ("row_count", "1200"), ("space_kb", "3072"), ("temporal", "2"), ("lock_escalation_desc", "TABLE")],
+            BUILTIN,
+        );
+        let f = parse_object("Shop", "dbo", "Orders", ObjKind::Table, &tables).unwrap();
+        assert!(f.general.contains(&("Rows", "1200".to_string())));
+        assert!(f.general.contains(&("Space used", "3.0 MB".to_string())));
+        assert!(f.general.contains(&("Keeps history (system-versioned)", "Yes".to_string())));
+        assert!(f.general.contains(&("Lock escalation", "table".to_string())));
+        assert_eq!(Form::Object(f).pages()[2], "Row Security");
+
+        let tvf = object_tables(&[("name", "fnOpen"), ("type_desc", "SQL_INLINE_TABLE_VALUED_FUNCTION"), ("execute_as", "")], BUILTIN);
+        let f = parse_object("Shop", "dbo", "fnOpen", ObjKind::Function, &tvf).unwrap();
+        assert_eq!(f.builtin, ["ALTER", "DELETE", "SELECT", "VIEW DEFINITION"]);
+        assert!(f.general.contains(&("Type", "SQL inline table-valued function".to_string())));
+        assert!(f.general.contains(&("Runs as", "The caller".to_string())));
+        let scalar = object_tables(&[("name", "fnTax"), ("type_desc", "SQL_SCALAR_FUNCTION")], BUILTIN);
+        let f = parse_object("Shop", "dbo", "fnTax", ObjKind::Function, &scalar).unwrap();
+        assert_eq!(f.builtin, ["ALTER", "EXECUTE", "VIEW DEFINITION"]);
+    }
+
+    #[test]
+    fn object_load_quotes_names() {
+        let sql = object_load_sql("My ]DB", "dbo", "it's", ObjKind::Function);
+        assert!(sql.starts_with("EXEC [My ]]DB].sys.sp_executesql N'SET NOCOUNT ON;"), "{sql}");
+        assert!(sql.ends_with("@s = N'dbo', @n = N'it''s';"), "{sql}");
+        assert!(sql.contains("N''''.''''"), "{sql}");
+        assert!(sql.contains("o.type IN (''FN'',''IF'',''TF'',''FS'',''FT'',''AF'')"), "{sql}");
+        assert!(!sql.contains("@t"), "{sql}");
     }
 }

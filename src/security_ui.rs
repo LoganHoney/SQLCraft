@@ -1,10 +1,10 @@
-//! Login, User and Role Properties dialogs, laid out as a page list
+//! Login, user, role and object (table, view, procedure, function) properties dialogs, laid out as a page list
 //! on the left, the page on the right, Script / OK / Cancel along the bottom.
 
 use eframe::egui::{self, Align, Color32, Id, Layout, RichText};
 
 use crate::app::App;
-use crate::security::{self, AddPerm, Choices, Form, LoginForm, Perm, PermState, RoleForm, SecDialog, UserForm};
+use crate::security::{self, AddPerm, Choices, ExtProp, Form, LoginForm, ObjKind, ObjectForm, Perm, PermState, RoleForm, SecDialog, UserForm};
 
 const RED: Color32 = Color32::from_rgb(214, 66, 56);
 const FIELD: f32 = 320.0;
@@ -45,6 +45,7 @@ impl App {
                                 Form::Login(f) => login_page(ui, f, *page, add, mapping_row),
                                 Form::User(f) => user_page(ui, f, *page, add),
                                 Form::Role(f) => role_page(ui, f, *page, add, new_member),
+                                Form::Object(f) => object_page(ui, f, *page, add),
                             });
                         });
                     });
@@ -479,4 +480,147 @@ fn perms_ui(ui: &mut egui::Ui, perms: &mut Vec<Perm>, choices: &Choices, add: &m
             security::add_perm(perms, targets[add.target].clone(), list[add.permission], add.state);
         }
     });
+}
+
+// ----- Tables, views, procedures and functions -------------------------------------
+
+fn object_page(ui: &mut egui::Ui, f: &mut ObjectForm, page: usize, add: &mut AddPerm) {
+    // Only tables have the Row Security page.
+    let page = if f.kind != ObjKind::Table && page >= 2 { page + 1 } else { page };
+    match page {
+        0 => {
+            heading(ui, "General");
+            egui::Grid::new("object_general").num_columns(2).striped(true).spacing([16.0, 6.0]).show(ui, |ui| {
+                for (label, value) in &f.general {
+                    ui.label(*label);
+                    ui.label(value);
+                    ui.end_row();
+                }
+            });
+        }
+        1 => object_perms(ui, f, add),
+        2 => {
+            heading(ui, "Row-level security on this table");
+            if f.filters.is_empty() {
+                ui.weak("No row-level security policy filters or blocks rows of this table.");
+                return;
+            }
+            egui::Grid::new("object_filters").num_columns(5).striped(true).spacing([12.0, 4.0]).show(ui, |ui| {
+                for h in ["Policy", "Kind", "Applies to", "Predicate", "On"] {
+                    ui.strong(h);
+                }
+                ui.end_row();
+                for r in &f.filters {
+                    ui.label(&r.policy);
+                    ui.label(&r.kind);
+                    ui.label(if r.operation.is_empty() { "all" } else { r.operation.as_str() });
+                    ui.add(egui::Label::new(RichText::new(&r.predicate).monospace()).wrap());
+                    ui.label(if r.enabled { "Yes" } else { "No" });
+                    ui.end_row();
+                }
+            });
+            ui.add_space(6.0);
+            ui.weak("Policies are changed with CREATE / ALTER SECURITY POLICY in a query window.");
+        }
+        _ => object_props(ui, &mut f.props, f.kind.noun()),
+    }
+}
+
+fn object_perms(ui: &mut egui::Ui, f: &mut ObjectForm, add: &mut AddPerm) {
+    let noun = f.kind.noun().to_lowercase();
+    heading(ui, &format!("Who can use this {noun}"));
+    if f.perms.is_empty() {
+        ui.weak(format!("No one has an explicit permission on this {noun}. Add one below."));
+    } else {
+        egui::Grid::new("object_perms").num_columns(4).striped(true).spacing([12.0, 4.0]).show(ui, |ui| {
+            for h in ["User or role", "Permission", "Granted by", "State"] {
+                ui.strong(h);
+            }
+            ui.end_row();
+            for (i, p) in f.perms.iter_mut().enumerate() {
+                ui.label(&p.grantee);
+                ui.label(&p.perm.permission);
+                ui.label(&p.grantor);
+                let changed = p.perm.state != p.perm.original;
+                let text = if changed { RichText::new(format!("{} •", p.perm.state.label())).strong() } else { RichText::new(p.perm.state.label()) };
+                egui::ComboBox::from_id_salt(("object_perm_state", i)).width(120.0).selected_text(text).show_ui(ui, |ui| {
+                    for s in PermState::ALL {
+                        ui.selectable_value(&mut p.perm.state, s, s.label());
+                    }
+                });
+                ui.end_row();
+            }
+        });
+        ui.weak("• changed. Revoke removes the permission.");
+    }
+    if f.column_perms > 0 {
+        ui.add_space(4.0);
+        ui.weak(format!("{} column-level permission(s) are not listed here.", f.column_perms));
+    }
+    ui.add_space(10.0);
+    heading(ui, "Add a permission");
+    if f.principals.is_empty() || f.builtin.is_empty() {
+        ui.weak("There are no users or roles to give permissions to.");
+        return;
+    }
+    // `target` picks the user or role here; `permission` the permission.
+    if add.target >= f.principals.len() {
+        add.target = 0;
+    }
+    if add.permission >= f.builtin.len() {
+        let usual = f.usual_permission();
+        add.permission = f.builtin.iter().position(|p| p == usual).unwrap_or(0);
+    }
+    if add.state == PermState::None {
+        add.state = PermState::Grant;
+    }
+    ui.horizontal_wrapped(|ui| {
+        egui::ComboBox::from_id_salt("object_add_who").width(200.0).selected_text(&f.principals[add.target]).show_ui(ui, |ui| {
+            for (i, p) in f.principals.iter().enumerate() {
+                ui.selectable_value(&mut add.target, i, p);
+            }
+        });
+        egui::ComboBox::from_id_salt("object_add_perm").width(190.0).selected_text(&f.builtin[add.permission]).show_ui(ui, |ui| {
+            for (i, p) in f.builtin.iter().enumerate() {
+                ui.selectable_value(&mut add.permission, i, p);
+            }
+        });
+        egui::ComboBox::from_id_salt("object_add_state").width(100.0).selected_text(add.state.label()).show_ui(ui, |ui| {
+            for s in [PermState::Grant, PermState::WithGrant, PermState::Deny] {
+                ui.selectable_value(&mut add.state, s, s.label());
+            }
+        });
+        if ui.button("Add").clicked() {
+            let (who, perm) = (f.principals[add.target].clone(), f.builtin[add.permission].clone());
+            f.add_perm(&who, &perm, add.state);
+        }
+    });
+}
+
+fn object_props(ui: &mut egui::Ui, props: &mut Vec<ExtProp>, noun: &str) {
+    heading(ui, "Extended properties");
+    ui.weak(format!("Name and value pairs stored with the {}, such as a description.", noun.to_lowercase()));
+    ui.add_space(6.0);
+    if !props.is_empty() {
+        egui::Grid::new("object_props").num_columns(3).striped(true).spacing([10.0, 4.0]).show(ui, |ui| {
+            ui.strong("Name");
+            ui.strong("Value");
+            ui.label("");
+            ui.end_row();
+            for (i, p) in props.iter_mut().enumerate() {
+                let is_new = p.original.is_none();
+                ui.add_enabled(!p.delete && is_new, egui::TextEdit::singleline(&mut p.name).desired_width(170.0).id_salt(("prop_name", i)));
+                ui.add_enabled(!p.delete, egui::TextEdit::singleline(&mut p.value).desired_width(300.0).id_salt(("prop_value", i)));
+                let label = if p.delete { "Keep" } else { "Delete" };
+                if ui.button(label).clicked() {
+                    p.delete = !p.delete;
+                }
+                ui.end_row();
+            }
+        });
+        ui.add_space(6.0);
+    }
+    if ui.button("Add a property").clicked() {
+        props.push(ExtProp { name: String::new(), original: None, value: String::new(), delete: false });
+    }
 }
