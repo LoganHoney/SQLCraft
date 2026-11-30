@@ -1378,8 +1378,15 @@ impl App {
                             tab.messages.push(Message { text: "Commands completed successfully.".into(), is_error: false });
                             tab.order.push(Item::Message(tab.messages.len() - 1));
                         }
+                        // SSMS shows 7 fractional digits; chrono only formats %.3f/%.6f/%.9f (%.7f panics)
+                        let now = chrono::Local::now();
                         tab.messages.push(Message {
-                            text: format!("\nCompletion time: {}", chrono::Local::now().format("%Y-%m-%dT%H:%M:%S%.7f%:z")),
+                            text: format!(
+                                "\nCompletion time: {}.{:07}{}",
+                                now.format("%Y-%m-%dT%H:%M:%S"),
+                                now.timestamp_subsec_nanos() % 1_000_000_000 / 100,
+                                now.format("%:z")
+                            ),
                             is_error: false,
                         });
                         tab.order.push(Item::Message(tab.messages.len() - 1));
