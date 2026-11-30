@@ -1,4 +1,4 @@
-//! Login, User and Role Properties dialogs, laid out like SSMS: a page list
+//! Login, User and Role Properties dialogs, laid out as a page list
 //! on the left, the page on the right, Script / OK / Cancel along the bottom.
 
 use eframe::egui::{self, Align, Color32, Id, Layout, RichText};
@@ -169,7 +169,7 @@ fn login_page(ui: &mut egui::Ui, f: &mut LoginForm, page: usize, add: &mut AddPe
         _ => {
             heading(ui, "Status");
             egui::Grid::new("login_status").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
-                ui.label("Permission to connect to the database engine:");
+                ui.label("Allowed to connect:");
                 ui.horizontal(|ui| {
                     ui.radio_value(&mut f.connect, true, "Grant");
                     ui.radio_value(&mut f.connect, false, "Deny");
@@ -182,7 +182,7 @@ fn login_page(ui: &mut egui::Ui, f: &mut LoginForm, page: usize, add: &mut AddPe
                 });
                 ui.end_row();
                 if !f.windows {
-                    ui.label("SQL Server authentication:");
+                    ui.label("Password sign-in:");
                     ui.add_enabled(f.orig.locked, egui::Checkbox::new(&mut f.locked, "Login is locked out"))
                         .on_disabled_hover_text("Only a locked-out login can be unlocked");
                     ui.end_row();
@@ -202,8 +202,8 @@ fn login_general(ui: &mut egui::Ui, f: &mut LoginForm) {
         if f.is_new {
             ui.label("Authentication:");
             ui.vertical(|ui| {
-                ui.radio_value(&mut f.windows, true, "Windows authentication");
-                ui.radio_value(&mut f.windows, false, "SQL Server authentication");
+                ui.radio_value(&mut f.windows, true, "Windows account");
+                ui.radio_value(&mut f.windows, false, "SQL Server login with a password");
             });
         } else {
             ui.label("Type:");
@@ -220,17 +220,17 @@ fn login_general(ui: &mut egui::Ui, f: &mut LoginForm) {
             ui.end_row();
             ui.label("");
             ui.vertical(|ui| {
-                ui.checkbox(&mut f.check_policy, "Enforce password policy");
+                ui.checkbox(&mut f.check_policy, "Require a strong password (password policy)");
                 if !f.check_policy {
                     f.check_expiration = false;
                 }
-                ui.add_enabled(f.check_policy, egui::Checkbox::new(&mut f.check_expiration, "Enforce password expiration"));
+                ui.add_enabled(f.check_policy, egui::Checkbox::new(&mut f.check_expiration, "Make the password expire"));
                 let can_force = f.check_expiration && !f.password.is_empty();
                 if !can_force {
                     f.must_change = false;
                 }
-                ui.add_enabled(can_force, egui::Checkbox::new(&mut f.must_change, "User must change password at next login"))
-                    .on_disabled_hover_text("Needs password expiration and a new password");
+                ui.add_enabled(can_force, egui::Checkbox::new(&mut f.must_change, "Ask for a new password at next sign-in"))
+                    .on_disabled_hover_text("Needs an expiring password and a new password");
             });
             ui.end_row();
         }
@@ -244,14 +244,14 @@ fn login_general(ui: &mut egui::Ui, f: &mut LoginForm) {
 }
 
 fn login_mapping(ui: &mut egui::Ui, f: &mut LoginForm, row: &mut usize) {
-    heading(ui, "Users mapped to this login");
+    heading(ui, "Databases this login can open");
     if f.mappings.is_empty() {
         ui.weak("There are no databases you can open.");
         return;
     }
     let login = f.name.clone();
     egui::Grid::new("login_map").num_columns(4).striped(true).spacing([10.0, 4.0]).show(ui, |ui| {
-        ui.strong("Map");
+        ui.strong("Open");
         ui.strong("Database");
         ui.strong("User");
         ui.strong("Default schema");
@@ -269,13 +269,13 @@ fn login_mapping(ui: &mut egui::Ui, f: &mut LoginForm, row: &mut usize) {
     });
     ui.add_space(10.0);
     let Some(m) = f.mappings.get_mut(*row) else { return };
-    heading(ui, &format!("Database role membership for: {}", m.db));
+    heading(ui, &format!("Roles in {}", m.db));
     if m.is_dbo() {
         ui.weak("This login owns the database, so it maps to dbo, which can do everything in it.");
         return;
     }
     if !m.mapped {
-        ui.weak("Tick Map above to give this login a user in this database.");
+        ui.weak("Tick Open above to give this login a user in this database.");
     }
     let can = m.mapped;
     for r in &mut m.roles {
@@ -335,7 +335,7 @@ fn user_page(ui: &mut egui::Ui, f: &mut UserForm, page: usize, add: &mut AddPerm
             }
         }
         2 => {
-            heading(ui, "Database role membership");
+            heading(ui, "Roles in this database");
             for r in &mut f.roles {
                 ui.checkbox(&mut r.member, &r.name);
             }
@@ -400,7 +400,7 @@ fn role_page(ui: &mut egui::Ui, f: &mut RoleForm, page: usize, add: &mut AddPerm
     });
 }
 
-// ----- Securables ---------------------------------------------------------------
+// ----- Permissions ---------------------------------------------------------------
 
 fn perms_ui(ui: &mut egui::Ui, perms: &mut Vec<Perm>, choices: &Choices, add: &mut AddPerm, db: &str) {
     if perms.is_empty() {

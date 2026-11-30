@@ -1,3 +1,4 @@
+// Changed by SQLCraft from tiberius 0.13.0 (MIT OR Apache-2.0); see PATCHED.md.
 mod ado_net;
 mod ado_parser;
 mod jdbc;

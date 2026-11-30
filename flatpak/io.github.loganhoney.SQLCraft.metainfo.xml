@@ -4,27 +4,29 @@
   <name>SQLCraft</name>
   <summary>Manage SQL Server databases and run T-SQL queries</summary>
   <metadata_license>CC0-1.0</metadata_license>
-  <project_license>MIT</project_license>
+  <project_license>MIT OR Apache-2.0</project_license>
   <developer id="io.github.loganhoney">
     <name>SQLCraft contributors</name>
   </developer>
   <description>
     <p>
-      A SQL Server management tool for Linux in the style of SQL Server
-      Management Studio.
+      SQLCraft is a desktop tool for working with Microsoft SQL Server on Linux:
+      browse a server, run T-SQL, and manage who can sign in and what they can do.
     </p>
     <ul>
-      <li>Object Explorer for databases, tables, views, procedures, functions, logins and Agent jobs</li>
-      <li>Query windows with T-SQL highlighting, GO batches, and running just the selected text</li>
-      <li>Results grid, Messages tab with PRINT output and row counts, and CSV export</li>
-      <li>Script objects as CREATE, ALTER, SELECT, INSERT, UPDATE, DELETE, DROP or EXECUTE</li>
-      <li>SQL Server and Windows (NTLM) logins, with passwords kept in the system keyring</li>
+      <li>A Servers tree with databases, tables, views, procedures, functions, logins, roles and Agent jobs</li>
+      <li>Query tabs with T-SQL highlighting, GO batches, and running just the selected text</li>
+      <li>Results as a grid or as text, a Messages tab with PRINT output and row counts, and CSV export</li>
+      <li>Generate CREATE, ALTER, SELECT, INSERT, UPDATE, DELETE, DROP or EXECUTE scripts for objects</li>
+      <li>Logins, database users, roles and permissions, with a Script button that shows the SQL first</li>
+      <li>SQL Server login, Windows sign-in (NTLM) and Active Directory (Kerberos), with passwords kept in the system keyring</li>
     </ul>
   </description>
   <url type="homepage">https://github.com/LoganHoney/SQLCraft</url>
   <launchable type="desktop-id">io.github.loganhoney.SQLCraft.desktop</launchable>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.2.3" date="2026-11-30"/>
     <release version="0.2.2" date="2026-11-30"/>
     <release version="0.2.1" date="2026-11-30"/>
     <release version="0.2.0" date="2026-11-26"/>

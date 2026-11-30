@@ -163,17 +163,17 @@ fn status_bar(ui: &mut egui::Ui, tab: &QueryTab, server: Option<&str>, custom: O
     let bad = if custom.is_some() { fg } else { Color32::from_rgb(214, 66, 56) };
     ui.horizontal_centered(|ui| {
         let (icon, text, color) = if tab.running {
-            ("⏳", "Executing query…", fg)
+            ("⏳", "Running…", fg)
         } else if let Some(e) = &tab.connect_error {
             ("⚠", e.lines().next().unwrap_or(""), bad)
         } else {
             match tab.outcome {
-                Some(Outcome::Success) => ("✔", "Query executed successfully.", ok),
-                Some(Outcome::Errors) => ("⚠", "Query completed with errors.", bad),
-                Some(Outcome::Cancelled) => ("⏹", "Query was canceled by user.", bad),
+                Some(Outcome::Success) => ("✔", "Query finished.", ok),
+                Some(Outcome::Errors) => ("⚠", "Query finished with errors.", bad),
+                Some(Outcome::Cancelled) => ("⏹", "Query stopped.", bad),
                 None if tab.session.is_none() => ("○", "Disconnected.", fg),
                 None if tab.server_info.is_none() => ("…", "Connecting…", fg),
-                None => ("●", "Connected. (1/1)", ok),
+                None => ("●", "Connected", ok),
             }
         };
         ui.label(RichText::new(icon).color(color));
@@ -271,11 +271,10 @@ fn grid_ui(ui: &mut egui::Ui, tab_id: u64, set_idx: usize, set: &ResultSet, cell
     // Copy the selected cell with Ctrl+C when no text field has focus.
     if let Some((_, r, c)) = current {
         let copy = ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Copy)));
-        if copy && ui.memory(|m| m.focused().is_none()) {
-            if let Some(v) = set.rows.get(r).and_then(|row| row.get(c)) {
+        if copy && ui.memory(|m| m.focused().is_none())
+            && let Some(v) = set.rows.get(r).and_then(|row| row.get(c)) {
                 ui.ctx().copy_text(v.clone().unwrap_or_else(|| "NULL".into()));
             }
-        }
     }
 
     let mut clicked = None;
@@ -361,7 +360,7 @@ fn grid_ui(ui: &mut egui::Ui, tab_id: u64, set_idx: usize, set: &ResultSet, cell
                             ui.ctx().copy_text(s);
                         }
                         ui.separator();
-                        if ui.button("Save Results As…").clicked() {
+                        if ui.button("Export Results…").clicked() {
                             *export = Some(set.to_csv());
                         }
                     });

@@ -1,4 +1,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#![deny(unsafe_code)]
+#![cfg_attr(
+    not(test),
+    deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)
+)]
 
 mod app;
 mod batch;
@@ -30,5 +35,5 @@ fn main() -> eframe::Result {
             .with_min_inner_size([640.0, 400.0]),
         ..Default::default()
     };
-    eframe::run_native("SQLCraft", options, Box::new(|cc| Ok(Box::new(app::App::new(cc)))))
+    eframe::run_native("SQLCraft", options, Box::new(|cc| Ok(Box::new(app::App::new(cc)?))))
 }

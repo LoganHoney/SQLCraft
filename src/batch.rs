@@ -92,8 +92,8 @@ pub fn split(script: &str) -> Vec<Batch> {
     let mut state = State::Code;
     for (idx, line) in script.split_inclusive('\n').enumerate() {
         let lineno = idx as u32 + 1;
-        if state == State::Code {
-            if let Some(repeat) = separator(line) {
+        if state == State::Code
+            && let Some(repeat) = separator(line) {
                 if !cur.trim().is_empty() {
                     out.push(Batch { sql: std::mem::take(&mut cur), start_line: start, repeat });
                 }
@@ -101,7 +101,6 @@ pub fn split(script: &str) -> Vec<Batch> {
                 start = lineno + 1;
                 continue;
             }
-        }
         state = advance(state, line);
         cur.push_str(line);
     }

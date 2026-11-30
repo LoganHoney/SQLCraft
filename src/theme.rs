@@ -1,4 +1,4 @@
-//! Visual Studio 2022 style colour themes (Dark, Light, Blue), as SSMS 22 offers.
+//! SQLCraft's colour themes: Dark, Light and Slate, in our own colours.
 
 use eframe::egui::{self, Color32, CornerRadius, Stroke};
 use serde::{Deserialize, Serialize};
@@ -18,7 +18,8 @@ impl ThemeKind {
         match self {
             ThemeKind::Dark => "Dark",
             ThemeKind::Light => "Light",
-            ThemeKind::Blue => "Blue",
+            // Stored as "Blue" so existing settings keep their choice.
+            ThemeKind::Blue => "Slate",
         }
     }
 }
@@ -52,67 +53,69 @@ fn hex(rgb: u32) -> Color32 {
     Color32::from_rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
 }
 
+// Our own palettes, built around SQLCraft's plum. Every text colour has at
+// least 4.5:1 contrast with the background it is drawn on.
 pub fn palette(kind: ThemeKind) -> Palette {
     match kind {
         ThemeKind::Dark => Palette {
-            editor_bg: hex(0x1E1E1E),
-            text: hex(0xDCDCDC),
-            gutter: hex(0x2B91AF),
-            keyword: hex(0x569CD6),
-            string: hex(0xD69D85),
-            comment: hex(0x57A64A),
-            function: hex(0xC586C0),
-            system_object: hex(0x4EC9B0),
-            system_proc: hex(0xD7BA7D),
-            operator: hex(0xB4B4B4),
-            number: hex(0xB5CEA8),
-            accent: hex(0x3794FF),
-            status_bar: hex(0x007ACC),
+            editor_bg: hex(0x17151C),
+            text: hex(0xE6E2EA),
+            gutter: hex(0x8E85A0),
+            keyword: hex(0x86AEF2),
+            string: hex(0xE9B872),
+            comment: hex(0x86B27F),
+            function: hex(0xD79CE2),
+            system_object: hex(0x6DCCC0),
+            system_proc: hex(0xE0C07A),
+            operator: hex(0xABA5B3),
+            number: hex(0xC6DBA0),
+            accent: hex(0xB084D6),
+            status_bar: hex(0x5C2A6E),
             status_text: Color32::WHITE,
-            query_status: hex(0x2D2D30),
-            null_bg: hex(0x4A4528),
-            grid_header: hex(0x2D2D30),
-            border: hex(0x3F3F46),
+            query_status: hex(0x241F2B),
+            null_bg: hex(0x3D3424),
+            grid_header: hex(0x241F2B),
+            border: hex(0x3A3442),
         },
         ThemeKind::Light => Palette {
             editor_bg: Color32::WHITE,
-            text: Color32::BLACK,
-            gutter: hex(0x2B91AF),
-            keyword: hex(0x0000FF),
-            string: hex(0xFF0000),
-            comment: hex(0x008000),
-            function: hex(0xFF00FF),
-            system_object: hex(0x008000),
-            system_proc: hex(0x800000),
-            operator: hex(0x808080),
-            number: Color32::BLACK,
-            accent: hex(0x007ACC),
-            status_bar: hex(0x007ACC),
+            text: hex(0x1D1A21),
+            gutter: hex(0x6E6678),
+            keyword: hex(0x1F4FBF),
+            string: hex(0xA3361C),
+            comment: hex(0x3C7A34),
+            function: hex(0x8E3A9E),
+            system_object: hex(0x0F7A6E),
+            system_proc: hex(0x8A5A00),
+            operator: hex(0x6B6573),
+            number: hex(0x1D1A21),
+            accent: hex(0x7B2D8E),
+            status_bar: hex(0x7B2D8E),
             status_text: Color32::WHITE,
-            query_status: hex(0xFFF8D8),
-            null_bg: hex(0xFFFFE1),
-            grid_header: hex(0xF0F0F0),
-            border: hex(0xCCCEDB),
+            query_status: hex(0xF6EFF8),
+            null_bg: hex(0xFFF6D6),
+            grid_header: hex(0xF1EEF3),
+            border: hex(0xD6D0DC),
         },
         ThemeKind::Blue => Palette {
             editor_bg: Color32::WHITE,
-            text: Color32::BLACK,
-            gutter: hex(0x2B91AF),
-            keyword: hex(0x0000FF),
-            string: hex(0xFF0000),
-            comment: hex(0x008000),
-            function: hex(0xFF00FF),
-            system_object: hex(0x008000),
-            system_proc: hex(0x800000),
-            operator: hex(0x808080),
-            number: Color32::BLACK,
-            accent: hex(0x3399FF),
-            status_bar: hex(0x0E639C),
+            text: hex(0x17202E),
+            gutter: hex(0x6E6678),
+            keyword: hex(0x1F4FBF),
+            string: hex(0xA3361C),
+            comment: hex(0x3C7A34),
+            function: hex(0x8E3A9E),
+            system_object: hex(0x0F7A6E),
+            system_proc: hex(0x8A5A00),
+            operator: hex(0x6B6573),
+            number: hex(0x17202E),
+            accent: hex(0x2F5D9E),
+            status_bar: hex(0x2F4A6E),
             status_text: Color32::WHITE,
-            query_status: hex(0xFFF29D),
-            null_bg: hex(0xFFFFE1),
-            grid_header: hex(0xE6EBF5),
-            border: hex(0x8E9BBC),
+            query_status: hex(0xE8EEF7),
+            null_bg: hex(0xFFF6D6),
+            grid_header: hex(0xE3E8F0),
+            border: hex(0xB8C3D4),
         },
     }
 }
@@ -125,17 +128,21 @@ pub fn apply(ctx: &egui::Context, kind: ThemeKind) {
         _ => egui::Visuals::light(),
     };
     let (panel, window, widget, hover, extreme, text) = match kind {
-        ThemeKind::Dark => (hex(0x1F1F1F), hex(0x252526), hex(0x333337), hex(0x3E3E40), hex(0x1E1E1E), hex(0xF1F1F1)),
-        ThemeKind::Light => (hex(0xEEEEF2), hex(0xF5F5F5), hex(0xFCFCFC), hex(0xC9DEF5), Color32::WHITE, hex(0x1E1E1E)),
-        ThemeKind::Blue => (hex(0xD6DBE9), hex(0xEEF0F7), hex(0xF5F7FC), hex(0xFDF4BF), Color32::WHITE, hex(0x1B293E)),
+        ThemeKind::Dark => (hex(0x1C1A21), hex(0x221F28), hex(0x2C2833), hex(0x3A3443), hex(0x17151C), hex(0xECE8EF)),
+        ThemeKind::Light => (hex(0xF4F2F6), hex(0xFAF9FB), Color32::WHITE, hex(0xEADFF0), Color32::WHITE, hex(0x1D1A21)),
+        ThemeKind::Blue => (hex(0xE3E7EE), hex(0xEEF1F6), hex(0xF7F9FC), hex(0xD3DDEC), Color32::WHITE, hex(0x17202E)),
     };
     v.panel_fill = panel;
     v.window_fill = window;
     v.extreme_bg_color = extreme;
-    v.faint_bg_color = if kind == ThemeKind::Dark { hex(0x252526) } else { hex(0xF3F3F7) };
+    v.faint_bg_color = if kind == ThemeKind::Dark { hex(0x221F28) } else { hex(0xF6F4F8) };
     v.code_bg_color = p.editor_bg;
     v.override_text_color = Some(text);
-    v.selection.bg_fill = if kind == ThemeKind::Dark { hex(0x264F78) } else { hex(0xADD6FF) };
+    v.selection.bg_fill = match kind {
+        ThemeKind::Dark => hex(0x4A3560),
+        ThemeKind::Light => hex(0xD9C3E6),
+        ThemeKind::Blue => hex(0xC5D5EE),
+    };
     v.selection.stroke = Stroke::new(1.0, if kind == ThemeKind::Dark { Color32::WHITE } else { Color32::BLACK });
     v.hyperlink_color = p.accent;
     v.window_stroke = Stroke::new(1.0, p.border);

@@ -11,15 +11,14 @@ use crate::theme::{self, ThemeKind};
 
 impl App {
     pub(crate) fn connect_dialog(&mut self, ctx: &egui::Context) {
-        if let Some(d) = &mut self.connect {
-            if d.info.auth == db::Auth::Kerberos && d.principal.is_none() && !d.checking_principal {
+        if let Some(d) = &mut self.connect
+            && d.info.auth == db::Auth::Kerberos && d.principal.is_none() && !d.checking_principal {
                 d.checking_principal = true;
                 let tx = self.msg_tx.clone();
                 self.rt.spawn_blocking(move || {
                     let _ = tx.send(AppMsg::Principal(crate::kerberos::current_principal()));
                 });
             }
-        }
         let Some(d) = &mut self.connect else { return };
         let mut go = false;
         let mut cancel = false;
@@ -31,12 +30,6 @@ impl App {
             ui.label(RichText::new("Connect to Server").size(18.0));
             ui.add_space(8.0);
             egui::Grid::new("connect_grid").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
-                ui.label("Server type:");
-                ui.add_enabled_ui(false, |ui| {
-                    egui::ComboBox::from_id_salt("stype").width(270.0).selected_text("Database Engine").show_ui(ui, |_| {});
-                });
-                ui.end_row();
-
                 ui.label("Server name:");
                 ui.horizontal(|ui| {
                     let r = ui.add(egui::TextEdit::singleline(&mut d.info.server).desired_width(244.0).hint_text(r"host, host\instance or host,port"));
@@ -122,7 +115,7 @@ impl App {
                 }
             });
             ui.add_space(4.0);
-            egui::CollapsingHeader::new("Options >>").default_open(d.show_options).show(ui, |ui| {
+            egui::CollapsingHeader::new("More options").default_open(d.show_options).show(ui, |ui| {
                 egui::Grid::new("connect_opts").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
                     ui.label("Connect to database:");
                     ui.add(egui::TextEdit::singleline(&mut d.info.database).hint_text("<default>").desired_width(240.0));
@@ -137,7 +130,7 @@ impl App {
                     ui.label("");
                     ui.checkbox(&mut d.info.trust_cert, "Trust server certificate");
                     ui.end_row();
-                    ui.label("Connection time-out:");
+                    ui.label("Give up after:");
                     ui.add(egui::DragValue::new(&mut d.info.timeout_secs).range(1..=600).suffix(" seconds"));
                     ui.end_row();
                     ui.label("Application name:");
@@ -151,7 +144,7 @@ impl App {
                     ui.label("");
                     ui.horizontal(|ui| {
                         let mut use_color = d.info.color.is_some();
-                        if ui.checkbox(&mut use_color, "Use custom color").changed() {
+                        if ui.checkbox(&mut use_color, "Colour the status bar").changed() {
                             d.info.color = use_color.then_some([255, 200, 200]);
                         }
                         if let Some(c) = &mut d.info.color {
@@ -175,8 +168,7 @@ impl App {
         if resp.should_close() {
             cancel = true;
         }
-        if let Some(mut p) = pick {
-            let d = self.connect.as_mut().unwrap();
+        if let (Some(mut p), Some(d)) = (pick, self.connect.as_mut()) {
             p.password.clear();
             let key = p.key();
             let remember = p.remember_password;
@@ -191,8 +183,7 @@ impl App {
             self.settings.forget(&key);
             self.rt.spawn_blocking(move || settings::delete_password(&key));
         }
-        if go && self.connect.as_ref().is_some_and(|d| !d.info.server.trim().is_empty()) {
-            let d = self.connect.take().unwrap();
+        if let Some(d) = self.connect.take_if(|d| go && !d.info.server.trim().is_empty()) {
             self.remember_connection(&d.info);
             match d.for_tab {
                 Some(tab) => {
@@ -257,7 +248,7 @@ impl App {
             });
         });
         let Some(choice) = choice else { return };
-        let c = self.confirm.take().unwrap();
+        let Some(c) = self.confirm.take() else { return };
         match (c, choice) {
             (_, 0) => {}
             (Confirm::CloseTab(id), 1) => self.close_tab(id),
@@ -295,8 +286,8 @@ impl App {
                 ui.end_row();
                 ui.label("Default results:");
                 ui.horizontal(|ui| {
-                    ui.radio_value(&mut self.settings.results_to_text, false, "Results to grid");
-                    ui.radio_value(&mut self.settings.results_to_text, true, "Results to text");
+                    ui.radio_value(&mut self.settings.results_to_text, false, "Results as grid");
+                    ui.radio_value(&mut self.settings.results_to_text, true, "Results as text");
                 });
                 ui.end_row();
                 ui.label("Maximum rows per result:");
@@ -360,7 +351,7 @@ impl App {
         let mut close = false;
         let r = egui::Modal::new(Id::unique("tparams")).show(ctx, |ui| {
             ui.set_width(520.0);
-            ui.label(RichText::new("Specify Values for Template Parameters").strong());
+            ui.label(RichText::new("Fill In Template Values").strong());
             ui.add_space(8.0);
             egui::Grid::new("tp").num_columns(3).striped(true).spacing([12.0, 6.0]).show(ui, |ui| {
                 ui.strong("Parameter");
@@ -402,30 +393,30 @@ impl App {
         }
         let r = egui::Modal::new(Id::unique("about")).show(ctx, |ui| {
             ui.label(RichText::new(format!("SQLCraft {}", env!("CARGO_PKG_VERSION"))).size(18.0));
-            ui.label("SQL Server Management Studio for Linux.");
+            ui.label("A SQL Server tool for Linux.");
             ui.add_space(8.0);
             egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
                 egui::Grid::new("keys").num_columns(2).striped(true).show(ui, |ui| {
                     for (k, v) in [
                         ("F5 / Ctrl+E", "Execute (selection, or the whole script)"),
-                        ("Ctrl+F5", "Parse"),
-                        ("Alt+Break", "Cancel executing query"),
+                        ("Ctrl+F5", "Check syntax"),
+                        ("Alt+Break", "Stop the running query"),
                         ("Ctrl+N", "New query with current connection"),
                         ("Ctrl+O / Ctrl+S / Ctrl+Shift+S", "Open / Save / Save All"),
                         ("Ctrl+F4", "Close the query window"),
                         ("Ctrl+Tab", "Next query window"),
                         ("Ctrl+R", "Show / hide the results pane"),
-                        ("Ctrl+D / Ctrl+T / Ctrl+Shift+F", "Results to Grid / Text / File"),
+                        ("Ctrl+D / Ctrl+T / Ctrl+Shift+F", "Results as grid / as text / to file"),
                         ("Ctrl+F / Ctrl+H / F3", "Find / Replace / Find next"),
                         ("Ctrl+G", "Go to line"),
                         ("Ctrl+K, Ctrl+C / Ctrl+K, Ctrl+U", "Comment / uncomment lines"),
                         ("Ctrl+Shift+U / Ctrl+Shift+L", "Make uppercase / lowercase"),
                         ("Tab / Shift+Tab", "Indent / outdent selected lines"),
-                        ("Ctrl+Shift+M", "Specify values for template parameters"),
+                        ("Ctrl+Shift+M", "Fill in template values"),
                         ("Alt+F1", "sp_help on the selected object"),
                         ("Ctrl+1 / Ctrl+2", "sp_who / sp_lock"),
-                        ("F8 / F4", "Object Explorer / Properties"),
-                        ("Ctrl+Alt+T / Ctrl+Alt+O", "Template Browser / Output"),
+                        ("F8 / F4", "Servers / Properties"),
+                        ("Ctrl+Alt+T / Ctrl+Alt+O", "Templates / Output"),
                         ("Shift+Alt+Enter", "Full screen"),
                     ] {
                         ui.monospace(k);

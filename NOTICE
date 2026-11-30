@@ -1,0 +1,26 @@
+SQLCraft
+Copyright (c) 2026 SQLCraft contributors
+
+Licensed under either of the Apache License, Version 2.0 (LICENSE-APACHE) or the
+MIT license (LICENSE-MIT), at your option.
+
+This product includes software developed by others:
+
+- tiberius 0.13.0 (vendor/tiberius), Copyright Prisma, MIT OR Apache-2.0, with
+  changes by SQLCraft described in vendor/tiberius/PATCHED.md.
+- MIT Kerberos 1.22.3, Copyright (C) 1985-2026 by the Massachusetts Institute of
+  Technology, built into the Flatpak; see its NOTICE file.
+- Fonts embedded by epaint_default_fonts: Ubuntu Light (Ubuntu Font Licence 1.0),
+  Hack (MIT, Bitstream Vera), Noto Emoji (SIL Open Font License 1.1),
+  emoji-icon-font (MIT).
+
+Rust crates and their licences are listed in THIRD-PARTY-LICENSES.txt and
+ATTRIBUTION.md.
+
+SQLCraft is an independent project. Microsoft and SQL Server are trademarks of
+the Microsoft group of companies; SQLCraft is not affiliated with or endorsed by
+Microsoft.
+
+Downloading this software may constitute an export of cryptographic software
+from the United States of America that is subject to the United States Export
+Administration Regulations (EAR), 15 CFR 730-774.

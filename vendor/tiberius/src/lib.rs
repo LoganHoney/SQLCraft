@@ -1,3 +1,5 @@
+//! Changed by SQLCraft from tiberius 0.13.0 (MIT OR Apache-2.0); see PATCHED.md.
+//!
 //! An asynchronous, runtime-independent, pure-rust Tabular Data Stream (TDS)
 //! implementation for Microsoft SQL Server.
 //!

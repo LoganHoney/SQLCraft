@@ -1,4 +1,4 @@
-//! Security dialogs (SSMS Login, User and Role Properties): the SQL that
+//! Security dialogs (login, user and role properties): the SQL that
 //! loads each one, what the user can change, and the T-SQL that applies it.
 //! Statements are built from the difference between what was loaded and
 //! what is on screen, so OK only touches what changed.
@@ -105,7 +105,7 @@ fn perm_sql(p: &Perm, grantee: &str) -> Vec<String> {
     v
 }
 
-/// What the Securables page can offer to add.
+/// What the Permissions page can offer to add.
 #[derive(Default, Clone)]
 pub struct Choices {
     pub server: bool,
@@ -135,7 +135,7 @@ impl Choices {
     }
 }
 
-/// The "add a permission" row on the Securables page.
+/// The "add a permission" row on the Permissions page.
 #[derive(Default)]
 pub struct AddPerm {
     pub class: usize,
@@ -227,14 +227,14 @@ pub enum Target {
 impl Target {
     pub fn title(&self) -> String {
         match self {
-            Target::Login(None) => "Login - New".into(),
-            Target::Login(Some(n)) => format!("Login Properties - {n}"),
+            Target::Login(None) => "New Login".into(),
+            Target::Login(Some(n)) => format!("Login: {n}"),
             Target::ServerRole(None) => "New Server Role".into(),
-            Target::ServerRole(Some(n)) => format!("Server Role Properties - {n}"),
-            Target::User { name: None, .. } => "Database User - New".into(),
-            Target::User { name: Some(n), .. } => format!("Database User - {n}"),
-            Target::DbRole { name: None, .. } => "Database Role - New".into(),
-            Target::DbRole { name: Some(n), .. } => format!("Database Role Properties - {n}"),
+            Target::ServerRole(Some(n)) => format!("Server Role: {n}"),
+            Target::User { name: None, .. } => "New Database User".into(),
+            Target::User { name: Some(n), .. } => format!("Database User: {n}"),
+            Target::DbRole { name: None, .. } => "New Database Role".into(),
+            Target::DbRole { name: Some(n), .. } => format!("Database Role: {n}"),
         }
     }
 }
@@ -248,10 +248,10 @@ pub enum Form {
 impl Form {
     pub fn pages(&self) -> &'static [&'static str] {
         match self {
-            Form::Login(_) => &["General", "Server Roles", "User Mapping", "Securables", "Status"],
-            Form::User(_) => &["General", "Owned Schemas", "Membership", "Securables"],
+            Form::Login(_) => &["General", "Server Roles", "Database Access", "Permissions", "Status"],
+            Form::User(_) => &["General", "Schemas Owned", "Roles", "Permissions"],
             Form::Role(r) if r.fixed => &["General"],
-            Form::Role(_) => &["General", "Securables"],
+            Form::Role(_) => &["General", "Permissions"],
         }
     }
 
@@ -292,7 +292,7 @@ pub struct SecDialog {
     pub applying: bool,
     pub error: Option<String>,
     pub add: AddPerm,
-    /// User Mapping: the database whose roles are listed.
+    /// Database Access: the database whose roles are listed.
     pub mapping_row: usize,
     /// Role members: the principal picked for "Add".
     pub new_member: String,
@@ -324,7 +324,7 @@ pub struct Member {
     pub member: bool,
 }
 
-fn table<'a>(tables: &'a [Table], i: usize) -> Result<&'a Table, String> {
+fn table(tables: &[Table], i: usize) -> Result<&Table, String> {
     tables.get(i).ok_or_else(|| "The server returned less information than expected. Refresh and try again.".to_string())
 }
 
@@ -608,7 +608,7 @@ impl LoginForm {
             return Err("Enter a password for the new SQL Server login.".into());
         }
         if self.must_change && !(self.check_policy && self.check_expiration) {
-            return Err("\"User must change password\" needs both password policy and expiration enforced.".into());
+            return Err("\"Ask for a new password at next sign-in\" needs a strong password and an expiring password.".into());
         }
         let on_off = |b: bool| if b { "ON" } else { "OFF" };
         let mut steps = Vec::new();

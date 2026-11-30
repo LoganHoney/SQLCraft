@@ -105,10 +105,6 @@ fn check_item(ui: &mut egui::Ui, label: &str, cmd: Cmd, checked: bool, enabled: 
 }
 
 /// A greyed-out entry for SSMS features that are not built yet.
-fn later(ui: &mut egui::Ui, label: &str, shortcut: &str) {
-    ui.add_enabled(false, egui::Button::new(label).shortcut_text(shortcut)).on_disabled_hover_text("Planned for a later SQLCraft release");
-}
-
 impl App {
     pub(crate) fn frame(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
@@ -116,12 +112,11 @@ impl App {
         let mut cmds = Vec::new();
         self.shortcuts(&ctx, &mut cmds);
 
-        if ctx.input(|i| i.viewport().close_requested()) && !self.allow_quit {
-            if self.tabs.iter().any(|t| t.dirty() && !t.sql.trim().is_empty() && t.path.is_some()) {
+        if ctx.input(|i| i.viewport().close_requested()) && !self.allow_quit
+            && self.tabs.iter().any(|t| t.dirty() && !t.sql.trim().is_empty() && t.path.is_some()) {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 self.confirm = Some(Confirm::Quit);
             }
-        }
 
         let title = match self.current_tab() {
             Some(t) => format!("{} - SQLCraft", t.caption(self.server_name(t).as_deref())),
@@ -233,15 +228,15 @@ impl App {
         egui::MenuBar::new().ui(ui, |ui| {
             ui.menu_button("File", |ui| {
                 ui.menu_button("New", |ui| {
-                    item(ui, "Query with Current Connection", Cmd::NewQuery, true, cmds);
-                    item(ui, "Database Engine Query", Cmd::ConnectObjectExplorer, true, cmds);
+                    item(ui, "Query on This Connection", Cmd::NewQuery, true, cmds);
+                    item(ui, "New Server Connection…", Cmd::ConnectObjectExplorer, true, cmds);
                 });
                 ui.menu_button("Open", |ui| {
                     item(ui, "File…", Cmd::OpenFile, true, cmds);
                 });
                 ui.separator();
-                item(ui, "Connect Object Explorer…", Cmd::ConnectObjectExplorer, true, cmds);
-                item(ui, "Disconnect Object Explorer", Cmd::ShowObjectExplorer, false, cmds);
+                item(ui, "Connect to Server…", Cmd::ConnectObjectExplorer, true, cmds);
+                item(ui, "Disconnect Server", Cmd::ShowObjectExplorer, false, cmds);
                 ui.separator();
                 item(ui, "Close", Cmd::Close, has_tab, cmds);
                 item(ui, "Save", Cmd::Save, has_tab, cmds);
@@ -265,29 +260,27 @@ impl App {
             });
             ui.menu_button("Edit", |ui| {
                 ui.menu_button("Find and Replace", |ui| {
-                    item(ui, "Quick Find", Cmd::Find, has_tab, cmds);
-                    item(ui, "Quick Replace", Cmd::Replace, has_tab, cmds);
+                    item(ui, "Find…", Cmd::Find, has_tab, cmds);
+                    item(ui, "Replace…", Cmd::Replace, has_tab, cmds);
                     item(ui, "Find Next", Cmd::FindNext, has_tab, cmds);
                 });
-                item(ui, "Go To…", Cmd::GoTo, has_tab, cmds);
+                item(ui, "Go to Line…", Cmd::GoTo, has_tab, cmds);
                 ui.separator();
                 ui.menu_button("Advanced", |ui| {
-                    item(ui, "Make Uppercase", Cmd::Upper, has_tab, cmds);
-                    item(ui, "Make Lowercase", Cmd::Lower, has_tab, cmds);
+                    item(ui, "Uppercase", Cmd::Upper, has_tab, cmds);
+                    item(ui, "Lowercase", Cmd::Lower, has_tab, cmds);
                     ui.separator();
-                    item(ui, "Increase Line Indent", Cmd::Indent, has_tab, cmds);
-                    item(ui, "Decrease Line Indent", Cmd::Unindent, has_tab, cmds);
+                    item(ui, "Indent Lines", Cmd::Indent, has_tab, cmds);
+                    item(ui, "Outdent Lines", Cmd::Unindent, has_tab, cmds);
                     ui.separator();
-                    item(ui, "Comment Selection", Cmd::Comment, has_tab, cmds);
-                    item(ui, "Uncomment Selection", Cmd::Uncomment, has_tab, cmds);
+                    item(ui, "Comment Lines", Cmd::Comment, has_tab, cmds);
+                    item(ui, "Uncomment Lines", Cmd::Uncomment, has_tab, cmds);
                 });
             });
             ui.menu_button("View", |ui| {
-                item(ui, "Object Explorer", Cmd::ShowObjectExplorer, true, cmds);
-                later(ui, "Object Explorer Details", "F7");
-                later(ui, "Registered Servers", "Ctrl+Alt+G");
-                item(ui, "Template Browser", Cmd::ShowTemplates, true, cmds);
-                item(ui, "Properties Window", Cmd::ShowProperties, true, cmds);
+                item(ui, "Servers", Cmd::ShowObjectExplorer, true, cmds);
+                item(ui, "Templates", Cmd::ShowTemplates, true, cmds);
+                item(ui, "Properties", Cmd::ShowProperties, true, cmds);
                 item(ui, "Output", Cmd::ShowOutput, true, cmds);
                 ui.separator();
                 item(ui, "Full Screen", Cmd::FullScreen, true, cmds);
@@ -300,33 +293,26 @@ impl App {
                     });
                     ui.separator();
                     item(ui, "Execute", Cmd::Execute, !running, cmds);
-                    later(ui, "Display Estimated Execution Plan", "Ctrl+L");
-                    item(ui, "Cancel Executing Query", Cmd::Cancel, running, cmds);
-                    item(ui, "Parse", Cmd::Parse, !running, cmds);
+                    item(ui, "Stop Query", Cmd::Cancel, running, cmds);
+                    item(ui, "Check Syntax", Cmd::Parse, !running, cmds);
                     ui.separator();
-                    later(ui, "Include Actual Execution Plan", "Ctrl+M");
-                    later(ui, "Include Client Statistics", "Shift+Alt+S");
-                    ui.separator();
-                    ui.menu_button("Results To", |ui| {
-                        check_item(ui, "Results to Text", Cmd::ResultsToText, mode == ResultsMode::Text, true, cmds);
-                        check_item(ui, "Results to Grid", Cmd::ResultsToGrid, mode == ResultsMode::Grid, true, cmds);
-                        check_item(ui, "Results to File", Cmd::ResultsToFile, mode == ResultsMode::File, true, cmds);
+                    ui.menu_button("Show Results", |ui| {
+                        check_item(ui, "Results as Text", Cmd::ResultsToText, mode == ResultsMode::Text, true, cmds);
+                        check_item(ui, "Results as Grid", Cmd::ResultsToGrid, mode == ResultsMode::Grid, true, cmds);
+                        check_item(ui, "Save Results to File", Cmd::ResultsToFile, mode == ResultsMode::File, true, cmds);
                     });
-                    check_item(ui, "Show Results Pane", Cmd::ToggleResults, show_results, true, cmds);
-                    item(ui, "Save Results As…", Cmd::SaveResults, true, cmds);
+                    check_item(ui, "Show Results", Cmd::ToggleResults, show_results, true, cmds);
+                    item(ui, "Export Results…", Cmd::SaveResults, true, cmds);
                     ui.separator();
-                    item(ui, "Specify Values for Template Parameters…", Cmd::TemplateParams, true, cmds);
+                    item(ui, "Fill In Template Values…", Cmd::TemplateParams, true, cmds);
                 });
             }
             ui.menu_button("Tools", |ui| {
-                later(ui, "SQL Server Profiler", "");
-                later(ui, "Activity Monitor", "Ctrl+Alt+A");
-                ui.separator();
                 item(ui, "Options…", Cmd::Options, true, cmds);
             });
             ui.menu_button("Window", |ui| {
-                item(ui, "Reset Window Layout", Cmd::ResetLayout, true, cmds);
-                item(ui, "Close All Documents", Cmd::CloseAll, has_tab, cmds);
+                item(ui, "Reset Layout", Cmd::ResetLayout, true, cmds);
+                item(ui, "Close All", Cmd::CloseAll, has_tab, cmds);
                 item(ui, "Next Document", Cmd::NextDocument, has_tab, cmds);
                 if !self.tabs.is_empty() {
                     ui.separator();
@@ -361,7 +347,7 @@ impl App {
             if ui.add(egui::Button::new("📄 New Query").frame_when_inactive(false)).on_hover_text("New Query (Ctrl+N)").clicked() {
                 cmds.push(Cmd::NewQuery);
             }
-            if tb(ui, "🗄", "Database Engine Query", true) {
+            if tb(ui, "🗄", "New Server Connection…", true) {
                 cmds.push(Cmd::ConnectObjectExplorer);
             }
             ui.separator();
@@ -375,13 +361,13 @@ impl App {
                 cmds.push(Cmd::SaveAll);
             }
             ui.separator();
-            if tb(ui, "🌲", "Object Explorer (F8)", true) {
+            if tb(ui, "🌲", "Servers (F8)", true) {
                 cmds.push(Cmd::ShowObjectExplorer);
             }
-            if tb(ui, "📋", "Template Browser (Ctrl+Alt+T)", true) {
+            if tb(ui, "📋", "Templates (Ctrl+Alt+T)", true) {
                 cmds.push(Cmd::ShowTemplates);
             }
-            if tb(ui, "🔧", "Properties Window (F4)", true) {
+            if tb(ui, "🔧", "Properties (F4)", true) {
                 cmds.push(Cmd::ShowProperties);
             }
 
@@ -401,7 +387,7 @@ impl App {
                         }
                     })
                     .response
-                    .on_hover_text("Available Databases (Ctrl+U)");
+                    .on_hover_text("Database (Ctrl+U)");
             });
             if let (Some(d), Some(id)) = (chosen, self.current) {
                 self.change_database(id, d);
@@ -411,17 +397,17 @@ impl App {
             if exec.on_hover_text("Execute (F5)").clicked() {
                 cmds.push(Cmd::Execute);
             }
-            if tb(ui, "■", "Cancel Executing Query (Alt+Break)", running) {
+            if tb(ui, "■", "Stop Query (Alt+Break)", running) {
                 cmds.push(Cmd::Cancel);
             }
-            if tb(ui, "✔", "Parse (Ctrl+F5)", has_tab && !running) {
+            if tb(ui, "✔", "Check Syntax (Ctrl+F5)", has_tab && !running) {
                 cmds.push(Cmd::Parse);
             }
             ui.separator();
             for (glyph, tip, cmd, m) in [
-                ("≡", "Results to Text (Ctrl+T)", Cmd::ResultsToText, ResultsMode::Text),
-                ("▦", "Results to Grid (Ctrl+D)", Cmd::ResultsToGrid, ResultsMode::Grid),
-                ("🖹", "Results to File (Ctrl+Shift+F)", Cmd::ResultsToFile, ResultsMode::File),
+                ("≡", "Results as Text (Ctrl+T)", Cmd::ResultsToText, ResultsMode::Text),
+                ("▦", "Results as Grid (Ctrl+D)", Cmd::ResultsToGrid, ResultsMode::Grid),
+                ("🖹", "Save Results to File (Ctrl+Shift+F)", Cmd::ResultsToFile, ResultsMode::File),
             ] {
                 let on = has_tab && mode == m;
                 let b = egui::Button::new(RichText::new(glyph).color(if on { p.accent } else { ui.visuals().text_color() })).selected(on).frame_when_inactive(false);
@@ -441,7 +427,7 @@ impl App {
                 }
             }
             ui.separator();
-            if tb(ui, "⟨⟩", "Specify Values for Template Parameters (Ctrl+Shift+M)", has_tab) {
+            if tb(ui, "⟨⟩", "Fill In Template Values (Ctrl+Shift+M)", has_tab) {
                 cmds.push(Cmd::TemplateParams);
             }
         });
@@ -482,23 +468,24 @@ impl App {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
             ui.menu_button("Connect ⏷", |ui| {
-                if ui.button("Database Engine…").clicked() {
+                if ui.button("SQL Server…").clicked() {
                     cmds.push(Cmd::ConnectObjectExplorer);
                     ui.close();
                 }
             });
             let sel = self.selected_node;
             let tb = |ui: &mut egui::Ui, t: &str, tip: &str, en: bool| ui.add_enabled(en, egui::Button::new(t).frame_when_inactive(false)).on_hover_text(tip).clicked();
-            if tb(ui, "🔌", "Connect Object Explorer", true) {
+            if tb(ui, "🔌", "Connect to Server", true) {
                 cmds.push(Cmd::ConnectObjectExplorer);
             }
-            if tb(ui, "⏏", "Disconnect", sel.is_some()) {
-                actions.push(Action::Disconnect { server: sel.unwrap().0 });
-            }
-            if tb(ui, "⟳", "Refresh", sel.is_some()) {
-                let (s, n) = sel.unwrap();
-                actions.push(Action::Refresh { server: s, node: n });
-            }
+            if tb(ui, "⏏", "Disconnect", sel.is_some())
+                && let Some((server, _)) = sel {
+                    actions.push(Action::Disconnect { server });
+                }
+            if tb(ui, "⟳", "Refresh", sel.is_some())
+                && let Some((server, node)) = sel {
+                    actions.push(Action::Refresh { server, node });
+                }
             if tb(ui, "⊟", "Collapse All", !self.servers.is_empty()) {
                 actions.push(Action::CollapseAll);
             }
@@ -522,7 +509,7 @@ impl App {
 
     fn properties(&mut self, ui: &mut egui::Ui) {
         if self.props.node.is_none() {
-            ui.weak("Select an item in Object Explorer.");
+            ui.weak("Select an item in Servers.");
             return;
         }
         ui.strong(&self.props.title);
@@ -544,8 +531,8 @@ impl App {
 
     fn output(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            ui.label("Show output from:");
-            ui.strong("Object Explorer and queries");
+            ui.label("Messages from:");
+            ui.strong("Servers and queries");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui.small_button("Clear All").clicked() {
                     self.output.clear();
@@ -593,7 +580,7 @@ impl App {
                 ui.add_space(28.0);
                 ui.vertical(|ui| {
                     ui.label(RichText::new("SQLCraft").size(30.0).color(p.accent));
-                    ui.label("SQL Server Management Studio for Linux");
+                    ui.label("A SQL Server tool for Linux");
                     ui.add_space(20.0);
                     ui.heading("Get started");
                     ui.add_space(6.0);
@@ -641,10 +628,10 @@ impl TabViewer for Viewer<'_> {
 
     fn title(&mut self, tab: &mut Pane) -> egui::WidgetText {
         match tab {
-            Pane::ObjectExplorer => "Object Explorer".into(),
+            Pane::ObjectExplorer => "Servers".into(),
             Pane::Properties => "Properties".into(),
             Pane::Output => "Output".into(),
-            Pane::TemplateBrowser => "Template Browser".into(),
+            Pane::TemplateBrowser => "Templates".into(),
             Pane::Start => "Start".into(),
             Pane::Query(id) => match self.app.tab(*id) {
                 Some(t) => {
@@ -674,12 +661,11 @@ impl TabViewer for Viewer<'_> {
     }
 
     fn on_close(&mut self, tab: &mut Pane) -> OnCloseResponse {
-        if let Pane::Query(id) = tab {
-            if self.app.tab(*id).is_some_and(|t| t.dirty() && !t.sql.trim().is_empty()) {
+        if let Pane::Query(id) = tab
+            && self.app.tab(*id).is_some_and(|t| t.dirty() && !t.sql.trim().is_empty()) {
                 self.app.confirm = Some(Confirm::CloseTab(*id));
                 return OnCloseResponse::Ignore;
             }
-        }
         OnCloseResponse::Close
     }
 
@@ -695,9 +681,8 @@ fn node_ui(ui: &mut egui::Ui, server: u64, node: &mut Node, selected: &mut Optio
     let label = format!("{} {}", node.kind.icon(), node.label);
     let editing = rename.as_ref().is_some_and(|r| r.server == server && r.node == node.id);
     let header = |ui: &mut egui::Ui, node: &Node, selected: &mut Option<(u64, u64)>, rename: &mut Option<Rename>, actions: &mut Vec<Action>| {
-        if editing {
-            // Rename in place, as SSMS does: Enter saves, Escape or clicking away cancels.
-            let r = rename.as_mut().unwrap();
+        if let Some(r) = rename.as_mut().filter(|_| editing) {
+            // Rename in place: Enter saves, Escape or clicking away cancels.
             let resp = ui.add(egui::TextEdit::singleline(&mut r.text).desired_width(240.0));
             if !r.focused {
                 resp.request_focus();
@@ -787,9 +772,9 @@ fn context_menu(r: &egui::Response, server: u64, node: &Node, actions: &mut Vec<
             return;
         }
         let new = match &node.kind {
-            Kind::TablesFolder { db } => Some(("New Table...", db, "Create Table")),
-            Kind::ViewsFolder { db } => Some(("New View...", db, "Create View")),
-            Kind::ProceduresFolder { db } => Some(("New Stored Procedure...", db, "Create Procedure")),
+            Kind::TablesFolder { db } => Some(("New Table…", db, "Create Table")),
+            Kind::ViewsFolder { db } => Some(("New View…", db, "Create View")),
+            Kind::ProceduresFolder { db } => Some(("New Stored Procedure…", db, "Create Procedure")),
             _ => None,
         };
         if let Some((label, db, template)) = new {
@@ -799,11 +784,10 @@ fn context_menu(r: &egui::Response, server: u64, node: &Node, actions: &mut Vec<
             ui.separator();
         }
         security_menu(ui, server, &node.kind, actions);
-        if matches!(node.kind, Kind::Server) || node.kind.database().is_some() {
-            if ui.button("New Query").clicked() {
+        if (matches!(node.kind, Kind::Server) || node.kind.database().is_some())
+            && ui.button("New Query").clicked() {
                 actions.push(Action::NewQuery { server, db: node.kind.database().map(String::from) });
             }
-        }
         if matches!(node.kind, Kind::Server) && ui.button("Disconnect").clicked() {
             actions.push(Action::Disconnect { server });
         }
@@ -854,15 +838,10 @@ fn security_menu(ui: &mut egui::Ui, server: u64, kind: &Kind, actions: &mut Vec<
     }
     let Some(target) = security_target(kind) else { return };
     let fixed = matches!(kind, Kind::ServerRole { fixed: true, .. } | Kind::DbRole { fixed: true, .. });
-    let what = match kind {
-        Kind::Login { .. } => "Login",
-        Kind::User { .. } => "User",
-        _ => "Role",
-    };
-    if !fixed {
-        if let Some((db, sql)) = security::drop_script(&target) {
-            ui.menu_button(format!("Script {what} as"), |ui| {
-                if ui.button("DROP To ▸ New Query Editor Window").clicked() {
+    if !fixed
+        && let Some((db, sql)) = security::drop_script(&target) {
+            ui.menu_button("Generate Script", |ui| {
+                if ui.button("DROP ▸ In a New Query").clicked() {
                     actions.push(Action::OpenScript { server, db: db.clone(), sql: sql.clone(), run: false });
                 }
             });
@@ -870,39 +849,24 @@ fn security_menu(ui: &mut egui::Ui, server: u64, kind: &Kind, actions: &mut Vec<
                 actions.push(Action::OpenScript { server, db, sql, run: false });
             }
         }
-    }
     if ui.button("Properties").clicked() {
         actions.push(Action::Security { server, target });
     }
     ui.separator();
 }
 
-const NOT_YET: &str = "Not available in SQLCraft yet";
-
-/// A menu item SSMS has that SQLCraft does not do yet, shown greyed out.
-fn na(ui: &mut egui::Ui, label: &str) {
-    ui.add_enabled(false, egui::Button::new(label)).on_disabled_hover_text(NOT_YET);
-}
-
-fn na_menu(ui: &mut egui::Ui, label: &str) {
-    ui.add_enabled_ui(false, |ui| ui.menu_button(label, |_| {})).response.on_disabled_hover_text(NOT_YET);
-}
-
-/// "CREATE To ▸ New Query Editor Window / File... / Clipboard / Agent Job..."
-fn script_to(ui: &mut egui::Ui, label: &str, enabled: bool, mut pick: impl FnMut(Dest)) {
-    ui.add_enabled_ui(enabled, |ui| {
-        ui.menu_button(label, |ui| {
-            for (text, dest) in [("New Query Editor Window", Dest::Window), ("File...", Dest::File), ("Clipboard", Dest::Clipboard)] {
-                if ui.button(text).clicked() {
-                    pick(dest);
-                }
+/// "CREATE ▸ In a New Query / Save to File… / Copy to Clipboard"
+fn script_to(ui: &mut egui::Ui, label: &str, mut pick: impl FnMut(Dest)) {
+    ui.menu_button(label, |ui| {
+        for (text, dest) in [("In a New Query", Dest::Window), ("Save to File…", Dest::File), ("Copy to Clipboard", Dest::Clipboard)] {
+            if ui.button(text).clicked() {
+                pick(dest);
             }
-            na(ui, "Agent Job...");
-        });
+        }
     });
 }
 
-/// The SSMS context menu for a table, view, stored procedure or function.
+/// The context menu for a table, view, stored procedure or function.
 fn object_menu(ui: &mut egui::Ui, server: u64, node: &Node, actions: &mut Vec<Action>) -> bool {
     let (db, schema, name, what) = match &node.kind {
         Kind::Table { db, schema, name } => (db, schema, name, "TABLE"),
@@ -924,91 +888,66 @@ fn object_menu(ui: &mut egui::Ui, server: u64, node: &Node, actions: &mut Vec<Ac
     match what {
         "TABLE" | "VIEW" => {
             let (noun, template) = if what == "TABLE" { ("Table", "Create Table") } else { ("View", "Create View") };
-            if ui.button(format!("New {noun}...")).clicked() {
+            if ui.button(format!("New {noun}…")).clicked() {
                 actions.push(new(template));
             }
-            na(ui, "Design");
-            if ui.button("Select Top 1000 Rows").clicked() {
+            if ui.button("Show First 1000 Rows").clicked() {
                 actions.push(s(ScriptKind::SelectTop(1000), true, Dest::Window));
             }
-            na(ui, "Edit Top 200 Rows");
-            ui.menu_button(format!("Script {noun} as"), |ui| {
+            ui.menu_button("Generate Script", |ui| {
                 if what == "TABLE" {
-                    script_to(ui, "CREATE To", true, |d| actions.push(s(ScriptKind::Create, false, d)));
-                    script_to(ui, "ALTER To", false, |_| {});
+                    script_to(ui, "CREATE", |d| actions.push(s(ScriptKind::Create, false, d)));
                 } else {
-                    script_to(ui, "CREATE To", true, |d| actions.push(s(ScriptKind::Definition, false, d)));
-                    script_to(ui, "ALTER To", true, |d| actions.push(s(ScriptKind::Alter, false, d)));
+                    script_to(ui, "CREATE", |d| actions.push(s(ScriptKind::Definition, false, d)));
+                    script_to(ui, "ALTER", |d| actions.push(s(ScriptKind::Alter, false, d)));
                 }
-                script_to(ui, "DROP To", true, |d| actions.push(s(ScriptKind::Drop(what), false, d)));
-                script_to(ui, "DROP And CREATE To", true, |d| actions.push(s(ScriptKind::DropAndCreate(what), false, d)));
+                script_to(ui, "DROP", |d| actions.push(s(ScriptKind::Drop(what), false, d)));
+                script_to(ui, "DROP and CREATE", |d| actions.push(s(ScriptKind::DropAndCreate(what), false, d)));
                 ui.separator();
-                script_to(ui, "SELECT To", true, |d| actions.push(s(ScriptKind::SelectTop(1000), false, d)));
+                script_to(ui, "SELECT", |d| actions.push(s(ScriptKind::SelectTop(1000), false, d)));
                 if what == "TABLE" {
-                    script_to(ui, "INSERT To", true, |d| actions.push(s(ScriptKind::Insert, false, d)));
-                    script_to(ui, "UPDATE To", true, |d| actions.push(s(ScriptKind::Update, false, d)));
-                    script_to(ui, "DELETE To", true, |d| actions.push(s(ScriptKind::Delete, false, d)));
-                    ui.separator();
-                    script_to(ui, "EXECUTE To", false, |_| {});
+                    script_to(ui, "INSERT", |d| actions.push(s(ScriptKind::Insert, false, d)));
+                    script_to(ui, "UPDATE", |d| actions.push(s(ScriptKind::Update, false, d)));
+                    script_to(ui, "DELETE", |d| actions.push(s(ScriptKind::Delete, false, d)));
                 }
             });
         }
         "PROCEDURE" => {
-            if ui.button("New Stored Procedure...").clicked() {
+            if ui.button("New Stored Procedure…").clicked() {
                 actions.push(new("Create Procedure"));
             }
-            if ui.button("Modify").clicked() {
+            if ui.button("Edit Definition").clicked() {
                 actions.push(s(ScriptKind::Modify, false, Dest::Window));
             }
-            if ui.button("Execute Stored Procedure...").clicked() {
+            if ui.button("Run Procedure…").clicked() {
                 actions.push(s(ScriptKind::Execute, false, Dest::Window));
             }
-            ui.menu_button("Script Stored Procedure as", |ui| {
-                script_to(ui, "CREATE To", true, |d| actions.push(s(ScriptKind::Definition, false, d)));
-                script_to(ui, "ALTER To", true, |d| actions.push(s(ScriptKind::Alter, false, d)));
-                script_to(ui, "CREATE OR ALTER To", true, |d| actions.push(s(ScriptKind::CreateOrAlter, false, d)));
-                script_to(ui, "DROP To", true, |d| actions.push(s(ScriptKind::Drop("PROCEDURE"), false, d)));
-                script_to(ui, "DROP And CREATE To", true, |d| actions.push(s(ScriptKind::DropAndCreate("PROCEDURE"), false, d)));
+            ui.menu_button("Generate Script", |ui| {
+                script_to(ui, "CREATE", |d| actions.push(s(ScriptKind::Definition, false, d)));
+                script_to(ui, "ALTER", |d| actions.push(s(ScriptKind::Alter, false, d)));
+                script_to(ui, "CREATE OR ALTER", |d| actions.push(s(ScriptKind::CreateOrAlter, false, d)));
+                script_to(ui, "DROP", |d| actions.push(s(ScriptKind::Drop("PROCEDURE"), false, d)));
+                script_to(ui, "DROP and CREATE", |d| actions.push(s(ScriptKind::DropAndCreate("PROCEDURE"), false, d)));
                 ui.separator();
-                script_to(ui, "EXECUTE To", true, |d| actions.push(s(ScriptKind::Execute, false, d)));
+                script_to(ui, "EXECUTE", |d| actions.push(s(ScriptKind::Execute, false, d)));
             });
         }
         _ => {
-            if ui.button("Modify").clicked() {
+            if ui.button("Edit Definition").clicked() {
                 actions.push(s(ScriptKind::Modify, false, Dest::Window));
             }
-            ui.menu_button("Script Function as", |ui| {
-                script_to(ui, "CREATE To", true, |d| actions.push(s(ScriptKind::Definition, false, d)));
-                script_to(ui, "ALTER To", true, |d| actions.push(s(ScriptKind::Alter, false, d)));
-                script_to(ui, "CREATE OR ALTER To", true, |d| actions.push(s(ScriptKind::CreateOrAlter, false, d)));
-                script_to(ui, "DROP To", true, |d| actions.push(s(ScriptKind::Drop("FUNCTION"), false, d)));
-                script_to(ui, "DROP And CREATE To", true, |d| actions.push(s(ScriptKind::DropAndCreate("FUNCTION"), false, d)));
+            ui.menu_button("Generate Script", |ui| {
+                script_to(ui, "CREATE", |d| actions.push(s(ScriptKind::Definition, false, d)));
+                script_to(ui, "ALTER", |d| actions.push(s(ScriptKind::Alter, false, d)));
+                script_to(ui, "CREATE OR ALTER", |d| actions.push(s(ScriptKind::CreateOrAlter, false, d)));
+                script_to(ui, "DROP", |d| actions.push(s(ScriptKind::Drop("FUNCTION"), false, d)));
+                script_to(ui, "DROP and CREATE", |d| actions.push(s(ScriptKind::DropAndCreate("FUNCTION"), false, d)));
             });
         }
     }
-    if ui.button("View Dependencies").clicked() {
+    if ui.button("Show Dependencies").clicked() {
         actions.push(Action::OpenScript { server, db: Some(db.clone()), sql: explorer::dependencies_sql(db, schema, name), run: true });
     }
-    ui.separator();
-    if what == "TABLE" {
-        na(ui, "Memory Optimization Advisor");
-        na(ui, "Encrypt Columns...");
-    }
-    if what == "TABLE" || what == "VIEW" {
-        na_menu(ui, "Full-Text index");
-    }
-    if what == "TABLE" {
-        na_menu(ui, "Storage");
-    }
-    if what == "TABLE" || what == "VIEW" {
-        ui.separator();
-    }
-    na_menu(ui, "Policies");
-    na(ui, "Facets");
-    ui.separator();
-    na(ui, "Start PowerShell");
-    ui.separator();
-    na_menu(ui, "Reports");
     ui.separator();
     if ui.button("Rename").clicked() {
         actions.push(Action::StartRename { server, node: node.id });

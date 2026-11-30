@@ -1,9 +1,9 @@
 [package]
 name = "sqlcraft"
-version = "0.2.2"
+version = "0.2.3"
 edition = "2024"
 description = "SQL Server management studio for Linux"
-license = "MIT"
+license = "MIT OR Apache-2.0"
 
 [dependencies]
 chrono = "0.4.45"

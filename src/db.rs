@@ -33,9 +33,9 @@ impl Auth {
 
     pub fn label(self) -> &'static str {
         match self {
-            Auth::SqlServer => "SQL Server Authentication",
-            Auth::Windows => "Windows Authentication (NTLM)",
-            Auth::Kerberos => "Windows Authentication (Active Directory)",
+            Auth::SqlServer => "SQL Server login",
+            Auth::Windows => "Windows sign-in (NTLM)",
+            Auth::Kerberos => "Active Directory (Kerberos)",
         }
     }
 }
@@ -80,7 +80,7 @@ pub struct ConnectionInfo {
     pub app_name: String,
     /// Kerberos service principal override; empty means work it out.
     pub spn: String,
-    /// SSMS's "Use custom color": tints the query window status bar.
+    /// "Colour the status bar": tints the query window status bar.
     pub color: Option<[u8; 3]>,
 }
 
@@ -406,7 +406,7 @@ impl Worker {
                     }
                 }
             }
-            let c = client.as_mut().unwrap();
+            let Some(c) = client.as_mut() else { continue };
             let broken = match req {
                 Request::Run { batches, max_rows } => self.run_batches(c, batches, max_rows).await,
                 Request::Fetch { tag, sql } => {
@@ -450,7 +450,7 @@ impl Worker {
                             broken = true;
                         }
                         self.emit(Event::Message(Message {
-                            text: "Query was canceled by user.".into(),
+                            text: "Query stopped.".into(),
                             is_error: true,
                         }));
                         break 'outer;

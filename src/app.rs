@@ -207,7 +207,7 @@ impl QueryTab {
         egui::Id::unique(("sql", self.id))
     }
 
-    /// SSMS's window caption: `SQLQuery1.sql - SQL01.master (sa (55))*`.
+    /// The window caption: `Query1.sql - SQL01.master (sa (55))*`.
     pub fn caption(&self, server: Option<&str>) -> String {
         let star = if self.dirty() { "*" } else { "" };
         match (&self.server_info, server) {
@@ -437,12 +437,8 @@ pub(crate) fn default_dock() -> DockState<Pane> {
 }
 
 impl App {
-    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        let rt = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .enable_all()
-            .build()
-            .expect("tokio runtime");
+    pub fn new(cc: &eframe::CreationContext<'_>) -> std::io::Result<Self> {
+        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
         let settings = Settings::load();
         // Hack covers box-drawing and arrow glyphs the UI font lacks.
         let mut fonts = egui::FontDefinitions::default();
@@ -488,7 +484,7 @@ impl App {
             .unwrap_or_default();
         for t in saved {
             let id = app.add_tab(None, None);
-            let tab = app.tab_mut(id).unwrap();
+            let Some(tab) = app.tab_mut(id) else { continue };
             tab.title = t.title;
             tab.path = t.path;
             tab.sql = t.sql;
@@ -496,7 +492,7 @@ impl App {
         }
         app.log("SQLCraft started.");
         app.open_connect_dialog(false, None);
-        app
+        Ok(app)
     }
 
     pub(crate) fn id(&mut self) -> u64 {
@@ -546,16 +542,14 @@ impl App {
     }
 
     fn current_server(&self) -> Option<u64> {
-        if let Some((s, _)) = self.selected_node {
-            if self.server(s).is_some() {
+        if let Some((s, _)) = self.selected_node
+            && self.server(s).is_some() {
                 return Some(s);
             }
-        }
-        if let Some(s) = self.current_tab().and_then(|t| t.server) {
-            if self.server(s).is_some() {
+        if let Some(s) = self.current_tab().and_then(|t| t.server)
+            && self.server(s).is_some() {
                 return Some(s);
             }
-        }
         self.servers.first().map(|s| s.id)
     }
 
@@ -613,11 +607,10 @@ impl App {
                 }
             }
         }
-        if pane != Pane::Start {
-            if let Some(start) = self.dock.find_tab(&Pane::Start) {
+        if pane != Pane::Start
+            && let Some(start) = self.dock.find_tab(&Pane::Start) {
                 self.dock.remove_tab(start);
             }
-        }
         if let Some(path) = self.dock.find_tab(&pane) {
             let _ = self.dock.set_active_tab(path);
             self.dock.set_focused_node_and_surface(path.node_path());
@@ -720,7 +713,7 @@ impl App {
         self.query_counter += 1;
         let mut tab = QueryTab {
             id,
-            title: format!("SQLQuery{}.sql", self.query_counter),
+            title: format!("Query{}.sql", self.query_counter),
             path: None,
             sql: String::new(),
             saved_sql: String::new(),
@@ -817,7 +810,7 @@ impl App {
         tab.outcome = None;
         tab.elapsed = None;
         if batches.is_empty() {
-            tab.messages.push(Message { text: "Commands completed successfully.".into(), is_error: false });
+            tab.messages.push(Message { text: "Done.".into(), is_error: false });
             tab.order.push(Item::Message(0));
             tab.outcome = Some(Outcome::Success);
             return;
@@ -857,7 +850,7 @@ impl App {
                 if let Some(f) = rfd::AsyncFileDialog::new()
                     .set_title("Save Results")
                     .set_file_name(format!("{name}.rpt"))
-                    .add_filter("Report Files", &["rpt"])
+                    .add_filter("Text files", &["rpt"])
                     .add_filter("All files", &["*"])
                     .save_file()
                     .await
@@ -903,13 +896,11 @@ impl App {
     }
 
     pub(crate) fn cancel(&mut self, tab_id: u64) {
-        if let Some(t) = self.tab_mut(tab_id) {
-            if t.running {
-                if let Some(s) = &t.session {
+        if let Some(t) = self.tab_mut(tab_id)
+            && t.running
+                && let Some(s) = &t.session {
                     s.cancel();
                 }
-            }
-        }
     }
 
     pub(crate) fn change_database(&mut self, tab_id: u64, db: String) {
@@ -940,11 +931,10 @@ impl App {
     fn drop_tab(&mut self, tab_id: u64) {
         if let Some(i) = self.tabs.iter().position(|t| t.id == tab_id) {
             let t = self.tabs.remove(i);
-            if t.running {
-                if let Some(s) = &t.session {
+            if t.running
+                && let Some(s) = &t.session {
                     s.cancel();
                 }
-            }
         }
         if self.current == Some(tab_id) {
             self.current = self.tabs.last().map(|t| t.id);
@@ -987,7 +977,7 @@ impl App {
             }
             None => {
                 let needle = f.needle.clone();
-                self.notify(format!("The following specified text was not found: {needle}"), false);
+                self.notify(format!("Not found: {needle}"), false);
             }
         }
     }
@@ -1034,7 +1024,7 @@ impl App {
         self.rt.spawn(async move {
             let picked = rfd::AsyncFileDialog::new()
                 .set_title("Open File")
-                .add_filter("SQL Server files", &["sql"])
+                .add_filter("SQL scripts", &["sql"])
                 .add_filter("All files", &["*"])
                 .pick_file()
                 .await;
@@ -1065,7 +1055,7 @@ impl App {
             if let Some(f) = rfd::AsyncFileDialog::new()
                 .set_title("Save File As")
                 .set_file_name(name)
-                .add_filter("SQL Server files", &["sql"])
+                .add_filter("SQL scripts", &["sql"])
                 .save_file()
                 .await
             {
@@ -1095,7 +1085,7 @@ impl App {
         let tx = self.msg_tx.clone();
         self.rt.spawn(async move {
             if let Some(f) = rfd::AsyncFileDialog::new()
-                .set_title("Save Grid Results")
+                .set_title("Export Results")
                 .set_file_name("Results.csv")
                 .add_filter("CSV (Comma delimited)", &["csv"])
                 .save_file()
@@ -1282,11 +1272,10 @@ impl App {
                     self.execute(ctx, tab);
                 }
                 AppMsg::Password { key, password } => {
-                    if let Some(d) = &mut self.connect {
-                        if d.info.key() == key && d.info.password.is_empty() {
+                    if let Some(d) = &mut self.connect
+                        && d.info.key() == key && d.info.password.is_empty() {
                             d.info.password = password;
                         }
-                    }
                 }
                 AppMsg::Principal(p) => {
                     if let Some(d) = &mut self.connect {
@@ -1409,14 +1398,14 @@ impl App {
                             Outcome::Success
                         });
                         if tab.messages.is_empty() && tab.results.is_empty() {
-                            tab.messages.push(Message { text: "Commands completed successfully.".into(), is_error: false });
+                            tab.messages.push(Message { text: "Done.".into(), is_error: false });
                             tab.order.push(Item::Message(tab.messages.len() - 1));
                         }
-                        // SSMS shows 7 fractional digits; chrono only formats %.3f/%.6f/%.9f (%.7f panics)
+                        // 7 fractional digits, like datetime2(7); chrono only formats %.3f/%.6f/%.9f (%.7f panics)
                         let now = chrono::Local::now();
                         tab.messages.push(Message {
                             text: format!(
-                                "\nCompletion time: {}.{:07}{}",
+                                "\nFinished at {}.{:07}{}",
                                 now.format("%Y-%m-%dT%H:%M:%S"),
                                 now.timestamp_subsec_nanos() % 1_000_000_000 / 100,
                                 now.format("%:z")
@@ -1479,11 +1468,10 @@ impl App {
         let Some(why) = self.pending.remove(&tag) else { return };
         match why {
             Pending::Databases { server } => {
-                if let (Some(s), Ok(tables)) = (self.server_mut(server), &result) {
-                    if let Some(t) = tables.first() {
+                if let (Some(s), Ok(tables)) = (self.server_mut(server), &result)
+                    && let Some(t) = tables.first() {
                         s.databases = (0..t.rows.len()).map(|r| t.get(r, "name").to_string()).collect();
                     }
-                }
             }
             Pending::Properties { server, node } => {
                 if self.props.node != Some((server, node)) {
@@ -1501,8 +1489,8 @@ impl App {
             }
             Pending::Children { server, node } => {
                 let mut next = self.next_id;
-                if let Some(s) = self.server_mut(server) {
-                    if let Some(n) = s.root.find_mut(node) {
+                if let Some(s) = self.server_mut(server)
+                    && let Some(n) = s.root.find_mut(node) {
                         n.loading = false;
                         match result {
                             Ok(tables) => {
@@ -1519,7 +1507,6 @@ impl App {
                             }
                         }
                     }
-                }
                 self.next_id = next;
             }
             Pending::SecurityLoad { dialog } => {
@@ -1612,7 +1599,8 @@ impl App {
                             _ => module,
                         }
                     }
-                    ScriptKind::Delete | ScriptKind::Drop(_) => unreachable!("scripted without a fetch"),
+                    ScriptKind::Delete => explorer::script_delete(&db, &schema, &name),
+                    ScriptKind::Drop(what) => explorer::script_drop(&db, what, &schema, &name),
                 };
                 self.deliver(ctx, server, db, sql, dest, run);
             }
@@ -1625,8 +1613,8 @@ impl App {
                 let refresh = matches!(action, Action::Refresh { .. });
                 let mut next = self.next_id;
                 let mut query = None;
-                if let Some(s) = self.server_mut(server) {
-                    if let Some(n) = s.root.find_mut(node) {
+                if let Some(s) = self.server_mut(server)
+                    && let Some(n) = s.root.find_mut(node) {
                         if refresh {
                             n.reset();
                         }
@@ -1644,7 +1632,6 @@ impl App {
                             }
                         }
                     }
-                }
                 self.next_id = next;
                 if let Some(sql) = query {
                     self.fetch(server, sql, Pending::Children { server, node });
@@ -1773,7 +1760,7 @@ impl App {
                     if let Some(f) = rfd::AsyncFileDialog::new()
                         .set_title("Save As")
                         .set_file_name("SQLQuery.sql")
-                        .add_filter("SQL Server files", &["sql"])
+                        .add_filter("SQL scripts", &["sql"])
                         .save_file()
                         .await
                     {
@@ -1870,11 +1857,11 @@ pub(crate) fn apply_font_size(ctx: &egui::Context, size: f32) {
 fn decode_text(bytes: &[u8]) -> String {
     // SSMS saves UTF-16 LE with a BOM by default.
     if bytes.starts_with(&[0xFF, 0xFE]) {
-        let units: Vec<u16> = bytes[2..].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+        let units: Vec<u16> = bytes[2..].as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
         return String::from_utf16_lossy(&units).replace("\r\n", "\n");
     }
     if bytes.starts_with(&[0xFE, 0xFF]) {
-        let units: Vec<u16> = bytes[2..].chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
+        let units: Vec<u16> = bytes[2..].as_chunks::<2>().0.iter().map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
         return String::from_utf16_lossy(&units).replace("\r\n", "\n");
     }
     let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);

@@ -1,3 +1,4 @@
+// Changed by SQLCraft from tiberius 0.13.0 (MIT OR Apache-2.0); see PATCHED.md.
 use super::codec::*;
 use std::collections::HashMap;
 use std::sync::Arc;

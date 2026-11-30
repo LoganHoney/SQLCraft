@@ -130,7 +130,7 @@ pub fn static_children(kind: &Kind, next_id: &mut dyn FnMut() -> u64) -> Option<
         Kind::Database { db } => vec![
             n("Tables", Kind::TablesFolder { db: db.clone() }),
             n("Views", Kind::ViewsFolder { db: db.clone() }),
-            n("Programmability", Kind::ProgrammabilityFolder { db: db.clone() }),
+            n("Procedures and Functions", Kind::ProgrammabilityFolder { db: db.clone() }),
             n("Security", Kind::DbSecurityFolder { db: db.clone() }),
         ],
         Kind::ProgrammabilityFolder { db } => vec![

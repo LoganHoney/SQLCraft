@@ -81,7 +81,7 @@ pub fn tokenize(src: &str) -> Vec<(Kind, std::ops::Range<usize>)> {
     let mut prev_dot = false;
     while i < b.len() {
         let start = i;
-        let c = src[i..].chars().next().unwrap();
+        let Some(c) = src[i..].chars().next() else { break };
         let kind = if c == '-' && b.get(i + 1) == Some(&b'-') {
             i = src[i..].find('\n').map_or(b.len(), |p| i + p);
             Kind::Comment
@@ -129,7 +129,7 @@ pub fn tokenize(src: &str) -> Vec<(Kind, std::ops::Range<usize>)> {
             Kind::Number
         } else if is_word_char(c) {
             while i < b.len() {
-                let ch = src[i..].chars().next().unwrap();
+                let Some(ch) = src[i..].chars().next() else { break };
                 if !is_word_char(ch) {
                     break;
                 }

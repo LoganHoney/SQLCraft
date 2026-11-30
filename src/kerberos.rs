@@ -3,6 +3,10 @@
 //! Inside the Flatpak the host's /etc is mounted at /run/host/etc, and its
 //! krb5.conf points at files that do not exist in the sandbox, so
 //! `prepare_config` flattens it into a private copy first.
+//!
+//! FFI to getaddrinfo and the one environment change at start-up need unsafe;
+//! each block says why it is sound. This is the only module allowed unsafe code.
+#![allow(unsafe_code)]
 
 use std::ffi::{CStr, CString};
 use std::path::{Path, PathBuf};
@@ -25,14 +29,19 @@ fn canonical_host(host: &str) -> Option<String> {
         return None;
     }
     let c_host = CString::new(host).ok()?;
+    // SAFETY: addrinfo is a plain C struct of integers and pointers, for which all-zero is valid.
     let mut hints: libc::addrinfo = unsafe { std::mem::zeroed() };
     hints.ai_flags = libc::AI_CANONNAME;
     hints.ai_socktype = libc::SOCK_STREAM;
     let mut res: *mut libc::addrinfo = std::ptr::null_mut();
+    // SAFETY: c_host is a NUL-terminated string that outlives the call, hints is initialised,
+    // and res is a valid out-pointer that getaddrinfo fills on success.
     let rc = unsafe { libc::getaddrinfo(c_host.as_ptr(), std::ptr::null(), &hints, &mut res) };
     if rc != 0 || res.is_null() {
         return None;
     }
+    // SAFETY: res is non-null and came from getaddrinfo; ai_canonname is null or a
+    // NUL-terminated string owned by res, copied before freeaddrinfo frees it, once.
     let name = unsafe {
         let p = (*res).ai_canonname;
         let n = (!p.is_null()).then(|| CStr::from_ptr(p).to_string_lossy().into_owned());
@@ -143,8 +152,8 @@ fn flatten(path: &Path, depth: u32, out: &mut String) {
     for line in text.lines() {
         let t = line.trim_start();
         if let Some(rest) = t.strip_prefix("includedir ") {
-            if depth < MAX_DEPTH {
-                if let Some(dir) = visible(rest.trim()) {
+            if depth < MAX_DEPTH
+                && let Some(dir) = visible(rest.trim()) {
                     let mut files: Vec<_> = std::fs::read_dir(&dir)
                         .into_iter()
                         .flatten()
@@ -158,14 +167,12 @@ fn flatten(path: &Path, depth: u32, out: &mut String) {
                         flatten(&f, depth + 1, out);
                     }
                 }
-            }
         } else if let Some(rest) = t.strip_prefix("include ") {
-            if depth < MAX_DEPTH {
-                if let Some(f) = visible(rest.trim()) {
+            if depth < MAX_DEPTH
+                && let Some(f) = visible(rest.trim()) {
                     out.push('\n');
                     flatten(&f, depth + 1, out);
                 }
-            }
         } else {
             out.push_str(line);
             out.push('\n');
@@ -185,7 +192,9 @@ pub fn prepare_config() {
     }
     let mut text = String::new();
     flatten(&host_conf, 0, &mut text);
-    let dir = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    // Only the private runtime directory: a fixed name in a shared /tmp could be
+    // planted by another user and point Kerberos at a KDC of their choosing.
+    let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from) else { return };
     let target = dir.join("sqlcraft-krb5.conf");
     if std::fs::write(&target, text).is_ok() {
         // SAFETY: called at the top of main, before any threads exist.

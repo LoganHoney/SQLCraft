@@ -1,11 +1,11 @@
 [Desktop Entry]
 Type=Application
 Name=SQLCraft
-GenericName=SQL Server Management Studio
+GenericName=SQL Server Tool
 Comment=Manage SQL Server databases and run T-SQL queries
 Exec=sqlcraft
 Icon=io.github.loganhoney.SQLCraft
 Terminal=false
 Categories=Development;Database;
-Keywords=SQL;SQL Server;SSMS;MSSQL;T-SQL;database;query;
+Keywords=SQL;SQL Server;MSSQL;T-SQL;database;query;
 StartupWMClass=io.github.loganhoney.SQLCraft
