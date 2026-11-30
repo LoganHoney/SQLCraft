@@ -1,15 +1,17 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
-  <defs>
-    <linearGradient id="body" x1="0" x2="1">
-      <stop offset="0" stop-color="#b5232b"/>
-      <stop offset="0.5" stop-color="#e2434b"/>
-      <stop offset="1" stop-color="#b5232b"/>
-    </linearGradient>
-  </defs>
-  <path d="M20 28v68c0 9 20 16 44 16s44-7 44-16V28z" fill="url(#body)"/>
-  <ellipse cx="64" cy="28" rx="44" ry="14" fill="#f0656c"/>
-  <path d="M20 52c0 9 20 16 44 16s44-7 44-16M20 76c0 9 20 16 44 16s44-7 44-16" fill="none" stroke="#8e1a20" stroke-width="3"/>
-  <rect x="46" y="58" width="76" height="56" rx="8" fill="#1e2430"/>
-  <path d="M58 74l12 10-12 10" fill="none" stroke="#7fd88f" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M76 98h30" stroke="#e8eaef" stroke-width="5" stroke-linecap="round"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <!-- Craft App Suite style: rounded square, one bold color, cream art with heavy black outlines -->
+  <rect width="256" height="256" rx="56" fill="#7b2d8e"/>
+  <g stroke="#000" stroke-width="8" stroke-linejoin="round" stroke-linecap="round" transform="rotate(-6 128 128)">
+    <!-- database -->
+    <path d="M50 62v122a62 19 0 0 0 124 0V62z" fill="#eee8dd"/>
+    <ellipse cx="112" cy="62" rx="62" ry="19" fill="#eee8dd"/>
+    <path d="M50 103a62 19 0 0 0 124 0M50 144a62 19 0 0 0 124 0" fill="none"/>
+    <!-- rows of data, two lit in the app color -->
+    <path d="M66 120h14M66 161h14M66 200h14" stroke-width="7"/>
+    <path d="M90 114h24v12H90zM90 155h24v12H90z" fill="#7b2d8e" stroke-width="5"/>
+    <!-- query lens -->
+    <path d="M196 196l28 28" stroke-width="18"/>
+    <circle cx="170" cy="170" r="38" fill="#eee8dd"/>
+    <path d="M152 161h36M152 179h22" stroke-width="7"/>
+  </g>
 </svg>
