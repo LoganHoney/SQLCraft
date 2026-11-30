@@ -8,6 +8,8 @@ mod explorer;
 mod format;
 mod kerberos;
 mod query_ui;
+mod security;
+mod security_ui;
 mod settings;
 mod templates;
 mod theme;

@@ -8,9 +8,10 @@ use eframe::egui::{
 };
 use egui_dock::{DockArea, DockState, TabViewer, tab_viewer::OnCloseResponse};
 
-use crate::app::{Action, App, Cmd, Confirm, Pane, ResultsMode, ScriptKind, ServerState, node_ui_id};
-use crate::explorer::{Kind, Node};
+use crate::app::{Action, App, Cmd, Confirm, Dest, Pane, Rename, ResultsMode, ScriptKind, ServerState, node_ui_id};
+use crate::explorer::{self, Kind, Node};
 use crate::format::qi;
+use crate::security::{self, Target};
 use crate::templates::TEMPLATES;
 use crate::theme;
 
@@ -169,6 +170,7 @@ impl App {
         self.options_dialog(&ctx);
         self.goto_dialog(&ctx);
         self.template_params_dialog(&ctx);
+        self.security_dialog(&ctx);
         self.toast_ui(&ctx);
 
         if self.tabs.iter().any(|t| t.running) {
@@ -512,7 +514,7 @@ impl App {
                         });
                     }
                     ServerState::Failed(_) => {}
-                    ServerState::Connected => node_ui(ui, s.id, &mut s.root, &mut self.selected_node, actions),
+                    ServerState::Connected => node_ui(ui, s.id, &mut s.root, &mut self.selected_node, &mut self.renaming, actions),
                 }
             }
         });
@@ -688,13 +690,32 @@ impl TabViewer for Viewer<'_> {
 
 // ----- Object Explorer tree ------------------------------------------------
 
-fn node_ui(ui: &mut egui::Ui, server: u64, node: &mut Node, selected: &mut Option<(u64, u64)>, actions: &mut Vec<Action>) {
+fn node_ui(ui: &mut egui::Ui, server: u64, node: &mut Node, selected: &mut Option<(u64, u64)>, rename: &mut Option<Rename>, actions: &mut Vec<Action>) {
     let is_selected = *selected == Some((server, node.id));
     let label = format!("{} {}", node.kind.icon(), node.label);
-    let header = |ui: &mut egui::Ui, node: &Node, selected: &mut Option<(u64, u64)>, actions: &mut Vec<Action>| {
+    let editing = rename.as_ref().is_some_and(|r| r.server == server && r.node == node.id);
+    let header = |ui: &mut egui::Ui, node: &Node, selected: &mut Option<(u64, u64)>, rename: &mut Option<Rename>, actions: &mut Vec<Action>| {
+        if editing {
+            // Rename in place, as SSMS does: Enter saves, Escape or clicking away cancels.
+            let r = rename.as_mut().unwrap();
+            let resp = ui.add(egui::TextEdit::singleline(&mut r.text).desired_width(240.0));
+            if !r.focused {
+                resp.request_focus();
+                r.focused = true;
+            } else if resp.lost_focus() {
+                if ui.input(|i| i.key_pressed(Key::Enter)) {
+                    actions.push(Action::Rename { server, node: node.id, to: r.text.clone() });
+                }
+                *rename = None;
+            }
+            return resp;
+        }
         let r = ui.selectable_label(is_selected, &label);
         if r.clicked() || r.secondary_clicked() {
             *selected = Some((server, node.id));
+        }
+        if is_selected && ui.input(|i| i.key_pressed(Key::F2)) && ui.ctx().memory(|m| m.focused().is_none_or(|f| f == r.id)) {
+            actions.push(Action::StartRename { server, node: node.id });
         }
         context_menu(&r, server, node, actions);
         r
@@ -702,10 +723,21 @@ fn node_ui(ui: &mut egui::Ui, server: u64, node: &mut Node, selected: &mut Optio
     if !node.kind.expandable() {
         ui.horizontal(|ui| {
             ui.add_space(ui.spacing().indent);
-            let r = header(ui, node, selected, actions);
-            if r.double_clicked() {
+            let r = header(ui, node, selected, rename, actions);
+            if r.double_clicked() && !editing {
                 if let Kind::Procedure { db, schema, name } | Kind::Function { db, schema, name, .. } = &node.kind {
-                    actions.push(Action::Script { server, db: db.clone(), schema: schema.clone(), name: name.clone(), kind: ScriptKind::Modify, run: false });
+                    actions.push(Action::Script {
+                        server,
+                        db: db.clone(),
+                        schema: schema.clone(),
+                        name: name.clone(),
+                        kind: ScriptKind::Modify,
+                        run: false,
+                        dest: Dest::Window,
+                    });
+                }
+                if let Some(target) = security_target(&node.kind) {
+                    actions.push(Action::Security { server, target });
                 }
             }
         });
@@ -718,8 +750,8 @@ fn node_ui(ui: &mut egui::Ui, server: u64, node: &mut Node, selected: &mut Optio
     let mut toggle = false;
     state
         .show_header(ui, |ui| {
-            let r = header(ui, node, selected, actions);
-            if r.double_clicked() {
+            let r = header(ui, node, selected, rename, actions);
+            if r.double_clicked() && !editing {
                 toggle = true;
             }
         })
@@ -738,7 +770,7 @@ fn node_ui(ui: &mut egui::Ui, server: u64, node: &mut Node, selected: &mut Optio
                     ui.weak("(empty)");
                 }
                 for c in children {
-                    node_ui(ui, server, c, selected, actions);
+                    node_ui(ui, server, c, selected, rename, actions);
                 }
             }
         });
@@ -750,89 +782,23 @@ fn node_ui(ui: &mut egui::Ui, server: u64, node: &mut Node, selected: &mut Optio
 }
 
 fn context_menu(r: &egui::Response, server: u64, node: &Node, actions: &mut Vec<Action>) {
-    let script = |db: &str, schema: &str, name: &str, kind: ScriptKind, run: bool| Action::Script {
-        server,
-        db: db.into(),
-        schema: schema.into(),
-        name: name.into(),
-        kind,
-        run,
-    };
     r.context_menu(|ui| {
-        match &node.kind {
-            Kind::Table { db, schema, name } => {
-                if ui.button("Select Top 1000 Rows").clicked() {
-                    actions.push(script(db, schema, name, ScriptKind::SelectTop(1000), true));
-                }
-                ui.menu_button("Script Table as", |ui| {
-                    for (label, kind) in [
-                        ("CREATE To ▸ New Query Editor Window", ScriptKind::Create),
-                        ("SELECT To ▸ New Query Editor Window", ScriptKind::SelectTop(1000)),
-                        ("INSERT To ▸ New Query Editor Window", ScriptKind::Insert),
-                        ("UPDATE To ▸ New Query Editor Window", ScriptKind::Update),
-                        ("DELETE To ▸ New Query Editor Window", ScriptKind::Delete),
-                        ("DROP To ▸ New Query Editor Window", ScriptKind::Drop("TABLE")),
-                    ] {
-                        if ui.button(label).clicked() {
-                            actions.push(script(db, schema, name, kind, false));
-                        }
-                    }
-                });
-                ui.separator();
-            }
-            Kind::View { db, schema, name } => {
-                if ui.button("Select Top 1000 Rows").clicked() {
-                    actions.push(script(db, schema, name, ScriptKind::SelectTop(1000), true));
-                }
-                ui.menu_button("Script View as", |ui| {
-                    if ui.button("CREATE To ▸ New Query Editor Window").clicked() {
-                        actions.push(script(db, schema, name, ScriptKind::Definition, false));
-                    }
-                    if ui.button("ALTER To ▸ New Query Editor Window").clicked() {
-                        actions.push(script(db, schema, name, ScriptKind::Modify, false));
-                    }
-                    if ui.button("DROP To ▸ New Query Editor Window").clicked() {
-                        actions.push(script(db, schema, name, ScriptKind::Drop("VIEW"), false));
-                    }
-                });
-                ui.separator();
-            }
-            Kind::Procedure { db, schema, name } => {
-                if ui.button("Modify").clicked() {
-                    actions.push(script(db, schema, name, ScriptKind::Modify, false));
-                }
-                if ui.button("Execute Stored Procedure…").clicked() {
-                    actions.push(script(db, schema, name, ScriptKind::Execute, false));
-                }
-                ui.menu_button("Script Stored Procedure as", |ui| {
-                    if ui.button("CREATE To ▸ New Query Editor Window").clicked() {
-                        actions.push(script(db, schema, name, ScriptKind::Definition, false));
-                    }
-                    if ui.button("ALTER To ▸ New Query Editor Window").clicked() {
-                        actions.push(script(db, schema, name, ScriptKind::Modify, false));
-                    }
-                    if ui.button("DROP To ▸ New Query Editor Window").clicked() {
-                        actions.push(script(db, schema, name, ScriptKind::Drop("PROCEDURE"), false));
-                    }
-                });
-                ui.separator();
-            }
-            Kind::Function { db, schema, name, .. } => {
-                if ui.button("Modify").clicked() {
-                    actions.push(script(db, schema, name, ScriptKind::Modify, false));
-                }
-                ui.menu_button("Script Function as", |ui| {
-                    if ui.button("CREATE To ▸ New Query Editor Window").clicked() {
-                        actions.push(script(db, schema, name, ScriptKind::Definition, false));
-                    }
-                    if ui.button("DROP To ▸ New Query Editor Window").clicked() {
-                        actions.push(script(db, schema, name, ScriptKind::Drop("FUNCTION"), false));
-                    }
-                });
-                ui.separator();
-            }
-            _ => {}
+        if object_menu(ui, server, node, actions) {
+            return;
         }
+        let new = match &node.kind {
+            Kind::TablesFolder { db } => Some(("New Table...", db, "Create Table")),
+            Kind::ViewsFolder { db } => Some(("New View...", db, "Create View")),
+            Kind::ProceduresFolder { db } => Some(("New Stored Procedure...", db, "Create Procedure")),
+            _ => None,
+        };
+        if let Some((label, db, template)) = new {
+            if ui.button(label).clicked() {
+                actions.push(Action::OpenScript { server, db: Some(db.clone()), sql: explorer::new_object_script(db, template), run: false });
+            }
+            ui.separator();
+        }
+        security_menu(ui, server, &node.kind, actions);
         if matches!(node.kind, Kind::Server) || node.kind.database().is_some() {
             if ui.button("New Query").clicked() {
                 actions.push(Action::NewQuery { server, db: node.kind.database().map(String::from) });
@@ -858,4 +824,204 @@ fn context_menu(r: &egui::Response, server: u64, node: &Node, actions: &mut Vec<
             ui.ctx().copy_text(name);
         }
     });
+}
+
+/// The dialog a security node opens.
+fn security_target(kind: &Kind) -> Option<Target> {
+    Some(match kind {
+        Kind::Login { name } => Target::Login(Some(name.clone())),
+        Kind::ServerRole { name, .. } => Target::ServerRole(Some(name.clone())),
+        Kind::User { db, name } => Target::User { db: db.clone(), name: Some(name.clone()) },
+        Kind::DbRole { db, name, .. } => Target::DbRole { db: db.clone(), name: Some(name.clone()) },
+        _ => return None,
+    })
+}
+
+/// New / Properties / Script as DROP / Delete for logins, users and roles.
+fn security_menu(ui: &mut egui::Ui, server: u64, kind: &Kind, actions: &mut Vec<Action>) {
+    let new = match kind {
+        Kind::LoginsFolder => Some(("New Login…", Target::Login(None))),
+        Kind::ServerRolesFolder => Some(("New Server Role…", Target::ServerRole(None))),
+        Kind::UsersFolder { db } => Some(("New User…", Target::User { db: db.clone(), name: None })),
+        Kind::DbRolesFolder { db } => Some(("New Database Role…", Target::DbRole { db: db.clone(), name: None })),
+        _ => None,
+    };
+    if let Some((label, target)) = new {
+        if ui.button(label).clicked() {
+            actions.push(Action::Security { server, target });
+        }
+        ui.separator();
+    }
+    let Some(target) = security_target(kind) else { return };
+    let fixed = matches!(kind, Kind::ServerRole { fixed: true, .. } | Kind::DbRole { fixed: true, .. });
+    let what = match kind {
+        Kind::Login { .. } => "Login",
+        Kind::User { .. } => "User",
+        _ => "Role",
+    };
+    if !fixed {
+        if let Some((db, sql)) = security::drop_script(&target) {
+            ui.menu_button(format!("Script {what} as"), |ui| {
+                if ui.button("DROP To ▸ New Query Editor Window").clicked() {
+                    actions.push(Action::OpenScript { server, db: db.clone(), sql: sql.clone(), run: false });
+                }
+            });
+            if ui.button("Delete").on_hover_text("Opens the DROP statement in a query window for you to review and run").clicked() {
+                actions.push(Action::OpenScript { server, db, sql, run: false });
+            }
+        }
+    }
+    if ui.button("Properties").clicked() {
+        actions.push(Action::Security { server, target });
+    }
+    ui.separator();
+}
+
+const NOT_YET: &str = "Not available in SQLCraft yet";
+
+/// A menu item SSMS has that SQLCraft does not do yet, shown greyed out.
+fn na(ui: &mut egui::Ui, label: &str) {
+    ui.add_enabled(false, egui::Button::new(label)).on_disabled_hover_text(NOT_YET);
+}
+
+fn na_menu(ui: &mut egui::Ui, label: &str) {
+    ui.add_enabled_ui(false, |ui| ui.menu_button(label, |_| {})).response.on_disabled_hover_text(NOT_YET);
+}
+
+/// "CREATE To ▸ New Query Editor Window / File... / Clipboard / Agent Job..."
+fn script_to(ui: &mut egui::Ui, label: &str, enabled: bool, mut pick: impl FnMut(Dest)) {
+    ui.add_enabled_ui(enabled, |ui| {
+        ui.menu_button(label, |ui| {
+            for (text, dest) in [("New Query Editor Window", Dest::Window), ("File...", Dest::File), ("Clipboard", Dest::Clipboard)] {
+                if ui.button(text).clicked() {
+                    pick(dest);
+                }
+            }
+            na(ui, "Agent Job...");
+        });
+    });
+}
+
+/// The SSMS context menu for a table, view, stored procedure or function.
+fn object_menu(ui: &mut egui::Ui, server: u64, node: &Node, actions: &mut Vec<Action>) -> bool {
+    let (db, schema, name, what) = match &node.kind {
+        Kind::Table { db, schema, name } => (db, schema, name, "TABLE"),
+        Kind::View { db, schema, name } => (db, schema, name, "VIEW"),
+        Kind::Procedure { db, schema, name } => (db, schema, name, "PROCEDURE"),
+        Kind::Function { db, schema, name, .. } => (db, schema, name, "FUNCTION"),
+        _ => return false,
+    };
+    let s = |kind: ScriptKind, run: bool, dest: Dest| Action::Script {
+        server,
+        db: db.clone(),
+        schema: schema.clone(),
+        name: name.clone(),
+        kind,
+        run,
+        dest,
+    };
+    let new = |template: &str| Action::OpenScript { server, db: Some(db.clone()), sql: explorer::new_object_script(db, template), run: false };
+    match what {
+        "TABLE" | "VIEW" => {
+            let (noun, template) = if what == "TABLE" { ("Table", "Create Table") } else { ("View", "Create View") };
+            if ui.button(format!("New {noun}...")).clicked() {
+                actions.push(new(template));
+            }
+            na(ui, "Design");
+            if ui.button("Select Top 1000 Rows").clicked() {
+                actions.push(s(ScriptKind::SelectTop(1000), true, Dest::Window));
+            }
+            na(ui, "Edit Top 200 Rows");
+            ui.menu_button(format!("Script {noun} as"), |ui| {
+                if what == "TABLE" {
+                    script_to(ui, "CREATE To", true, |d| actions.push(s(ScriptKind::Create, false, d)));
+                    script_to(ui, "ALTER To", false, |_| {});
+                } else {
+                    script_to(ui, "CREATE To", true, |d| actions.push(s(ScriptKind::Definition, false, d)));
+                    script_to(ui, "ALTER To", true, |d| actions.push(s(ScriptKind::Alter, false, d)));
+                }
+                script_to(ui, "DROP To", true, |d| actions.push(s(ScriptKind::Drop(what), false, d)));
+                script_to(ui, "DROP And CREATE To", true, |d| actions.push(s(ScriptKind::DropAndCreate(what), false, d)));
+                ui.separator();
+                script_to(ui, "SELECT To", true, |d| actions.push(s(ScriptKind::SelectTop(1000), false, d)));
+                if what == "TABLE" {
+                    script_to(ui, "INSERT To", true, |d| actions.push(s(ScriptKind::Insert, false, d)));
+                    script_to(ui, "UPDATE To", true, |d| actions.push(s(ScriptKind::Update, false, d)));
+                    script_to(ui, "DELETE To", true, |d| actions.push(s(ScriptKind::Delete, false, d)));
+                    ui.separator();
+                    script_to(ui, "EXECUTE To", false, |_| {});
+                }
+            });
+        }
+        "PROCEDURE" => {
+            if ui.button("New Stored Procedure...").clicked() {
+                actions.push(new("Create Procedure"));
+            }
+            if ui.button("Modify").clicked() {
+                actions.push(s(ScriptKind::Modify, false, Dest::Window));
+            }
+            if ui.button("Execute Stored Procedure...").clicked() {
+                actions.push(s(ScriptKind::Execute, false, Dest::Window));
+            }
+            ui.menu_button("Script Stored Procedure as", |ui| {
+                script_to(ui, "CREATE To", true, |d| actions.push(s(ScriptKind::Definition, false, d)));
+                script_to(ui, "ALTER To", true, |d| actions.push(s(ScriptKind::Alter, false, d)));
+                script_to(ui, "CREATE OR ALTER To", true, |d| actions.push(s(ScriptKind::CreateOrAlter, false, d)));
+                script_to(ui, "DROP To", true, |d| actions.push(s(ScriptKind::Drop("PROCEDURE"), false, d)));
+                script_to(ui, "DROP And CREATE To", true, |d| actions.push(s(ScriptKind::DropAndCreate("PROCEDURE"), false, d)));
+                ui.separator();
+                script_to(ui, "EXECUTE To", true, |d| actions.push(s(ScriptKind::Execute, false, d)));
+            });
+        }
+        _ => {
+            if ui.button("Modify").clicked() {
+                actions.push(s(ScriptKind::Modify, false, Dest::Window));
+            }
+            ui.menu_button("Script Function as", |ui| {
+                script_to(ui, "CREATE To", true, |d| actions.push(s(ScriptKind::Definition, false, d)));
+                script_to(ui, "ALTER To", true, |d| actions.push(s(ScriptKind::Alter, false, d)));
+                script_to(ui, "CREATE OR ALTER To", true, |d| actions.push(s(ScriptKind::CreateOrAlter, false, d)));
+                script_to(ui, "DROP To", true, |d| actions.push(s(ScriptKind::Drop("FUNCTION"), false, d)));
+                script_to(ui, "DROP And CREATE To", true, |d| actions.push(s(ScriptKind::DropAndCreate("FUNCTION"), false, d)));
+            });
+        }
+    }
+    if ui.button("View Dependencies").clicked() {
+        actions.push(Action::OpenScript { server, db: Some(db.clone()), sql: explorer::dependencies_sql(db, schema, name), run: true });
+    }
+    ui.separator();
+    if what == "TABLE" {
+        na(ui, "Memory Optimization Advisor");
+        na(ui, "Encrypt Columns...");
+    }
+    if what == "TABLE" || what == "VIEW" {
+        na_menu(ui, "Full-Text index");
+    }
+    if what == "TABLE" {
+        na_menu(ui, "Storage");
+    }
+    if what == "TABLE" || what == "VIEW" {
+        ui.separator();
+    }
+    na_menu(ui, "Policies");
+    na(ui, "Facets");
+    ui.separator();
+    na(ui, "Start PowerShell");
+    ui.separator();
+    na_menu(ui, "Reports");
+    ui.separator();
+    if ui.button("Rename").clicked() {
+        actions.push(Action::StartRename { server, node: node.id });
+    }
+    if ui.button("Delete").on_hover_text("Opens the DROP statement in a query window for you to review and run").clicked() {
+        actions.push(s(ScriptKind::Drop(what), false, Dest::Window));
+    }
+    ui.separator();
+    if node.kind.expandable() && ui.button("Refresh").clicked() {
+        actions.push(Action::Refresh { server, node: node.id });
+    }
+    if ui.button("Properties").clicked() {
+        actions.push(Action::ShowProperties);
+    }
+    true
 }

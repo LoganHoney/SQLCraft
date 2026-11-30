@@ -17,6 +17,11 @@ pub enum Kind {
     FunctionsFolder { db: String },
     DbSecurityFolder { db: String },
     UsersFolder { db: String },
+    User { db: String, name: String },
+    RolesFolder { db: String },
+    DbRolesFolder { db: String },
+    DbRole { db: String, name: String, fixed: bool },
+    AppRolesFolder { db: String },
     SchemasFolder { db: String },
     Table { db: String, schema: String, name: String },
     View { db: String, schema: String, name: String },
@@ -28,6 +33,10 @@ pub enum Kind {
     TriggersFolder { db: String, schema: String, name: String },
     SecurityFolder,
     LoginsFolder,
+    Login { name: String },
+    ServerRolesFolder,
+    ServerRole { name: String, fixed: bool },
+    CredentialsFolder,
     AgentFolder,
     JobsFolder,
     /// A node with nothing beneath it (columns, indexes, logins, users...).
@@ -43,13 +52,18 @@ impl Kind {
             Kind::View { .. } => "👁",
             Kind::Procedure { .. } => "⚙",
             Kind::Function { .. } => "ƒ",
+            Kind::Login { .. } | Kind::User { .. } => "👤",
+            Kind::ServerRole { .. } | Kind::DbRole { .. } => "👥",
             Kind::Leaf { icon } => icon,
             _ => "📁",
         }
     }
 
     pub fn expandable(&self) -> bool {
-        !matches!(self, Kind::Leaf { .. } | Kind::Procedure { .. } | Kind::Function { .. })
+        !matches!(
+            self,
+            Kind::Leaf { .. } | Kind::Procedure { .. } | Kind::Function { .. } | Kind::Login { .. } | Kind::User { .. } | Kind::ServerRole { .. } | Kind::DbRole { .. }
+        )
     }
 
     /// The database a node belongs to, for "New Query" from that node.
@@ -58,7 +72,9 @@ impl Kind {
         match self {
             Database { db } | TablesFolder { db } | ViewsFolder { db }
             | ProgrammabilityFolder { db } | ProceduresFolder { db } | FunctionsFolder { db }
-            | DbSecurityFolder { db } | UsersFolder { db } | SchemasFolder { db } => Some(db),
+            | DbSecurityFolder { db } | UsersFolder { db } | SchemasFolder { db } | RolesFolder { db }
+            | DbRolesFolder { db } | AppRolesFolder { db } => Some(db),
+            User { db, .. } | DbRole { db, .. } => Some(db),
             Table { db, .. } | View { db, .. } | Procedure { db, .. } | Function { db, .. }
             | ColumnsFolder { db, .. } | IndexesFolder { db, .. } | KeysFolder { db, .. }
             | TriggersFolder { db, .. } => Some(db),
@@ -105,7 +121,11 @@ pub fn static_children(kind: &Kind, next_id: &mut dyn FnMut() -> u64) -> Option<
             n("Security", Kind::SecurityFolder),
             n("SQL Server Agent", Kind::AgentFolder),
         ],
-        Kind::SecurityFolder => vec![n("Logins", Kind::LoginsFolder)],
+        Kind::SecurityFolder => vec![
+            n("Logins", Kind::LoginsFolder),
+            n("Server Roles", Kind::ServerRolesFolder),
+            n("Credentials", Kind::CredentialsFolder),
+        ],
         Kind::AgentFolder => vec![n("Jobs", Kind::JobsFolder)],
         Kind::Database { db } => vec![
             n("Tables", Kind::TablesFolder { db: db.clone() }),
@@ -119,7 +139,12 @@ pub fn static_children(kind: &Kind, next_id: &mut dyn FnMut() -> u64) -> Option<
         ],
         Kind::DbSecurityFolder { db } => vec![
             n("Users", Kind::UsersFolder { db: db.clone() }),
+            n("Roles", Kind::RolesFolder { db: db.clone() }),
             n("Schemas", Kind::SchemasFolder { db: db.clone() }),
+        ],
+        Kind::RolesFolder { db } => vec![
+            n("Database Roles", Kind::DbRolesFolder { db: db.clone() }),
+            n("Application Roles", Kind::AppRolesFolder { db: db.clone() }),
         ],
         Kind::Table { db, schema, name } => {
             let o = (db.clone(), schema.clone(), name.clone());
@@ -174,6 +199,11 @@ pub fn children_sql(kind: &Kind) -> Option<String> {
             d = qi(db)
         ),
         Kind::SchemasFolder { db } => format!("SELECT name FROM {}.sys.schemas ORDER BY name", qi(db)),
+        Kind::DbRolesFolder { db } => format!(
+            "SELECT name, CAST(is_fixed_role AS int) AS is_fixed FROM {}.sys.database_principals WHERE type = 'R' ORDER BY name",
+            qi(db)
+        ),
+        Kind::AppRolesFolder { db } => format!("SELECT name FROM {}.sys.database_principals WHERE type = 'A' ORDER BY name", qi(db)),
         Kind::ColumnsFolder { db, schema, name } => format!(
             "SELECT c.name, t.name AS type_name, c.max_length, c.precision, c.scale, c.is_nullable, c.is_identity, c.is_computed, \
              CASE WHEN EXISTS (SELECT 1 FROM {d}.sys.index_columns ic JOIN {d}.sys.indexes i ON i.object_id = ic.object_id AND i.index_id = ic.index_id \
@@ -203,6 +233,8 @@ pub fn children_sql(kind: &Kind) -> Option<String> {
         Kind::LoginsFolder => "SELECT name, type_desc, is_disabled FROM sys.server_principals \
              WHERE type IN ('S','U','G','E','X','C','K') AND name NOT LIKE '##%' ORDER BY name"
             .into(),
+        Kind::ServerRolesFolder => "SELECT name, CAST(is_fixed_role AS int) AS is_fixed FROM sys.server_principals WHERE type = 'R' ORDER BY name".into(),
+        Kind::CredentialsFolder => "SELECT name, credential_identity FROM sys.credentials ORDER BY name".into(),
         Kind::JobsFolder => "SELECT name, enabled FROM msdb.dbo.sysjobs ORDER BY name".into(),
         _ => return None,
     })
@@ -297,11 +329,23 @@ pub fn build_children(kind: &Kind, table: &Table, next_id: &mut dyn FnMut() -> u
         Kind::LoginsFolder => rows
             .map(|r| {
                 let off = if g(r, "is_disabled") == "1" { " (disabled)" } else { "" };
-                Node::new(next_id(), format!("{}{off}", g(r, "name")), Kind::Leaf { icon: "👤" })
+                Node::new(next_id(), format!("{}{off}", g(r, "name")), Kind::Login { name: g(r, "name") })
             })
             .collect(),
-        Kind::UsersFolder { .. } => rows
-            .map(|r| Node::new(next_id(), g(r, "name"), Kind::Leaf { icon: "👤" }))
+        Kind::UsersFolder { db } => rows
+            .map(|r| Node::new(next_id(), g(r, "name"), Kind::User { db: db.clone(), name: g(r, "name") }))
+            .collect(),
+        Kind::DbRolesFolder { db } => rows
+            .map(|r| Node::new(next_id(), g(r, "name"), Kind::DbRole { db: db.clone(), name: g(r, "name"), fixed: g(r, "is_fixed") == "1" }))
+            .collect(),
+        Kind::ServerRolesFolder => rows
+            .map(|r| Node::new(next_id(), g(r, "name"), Kind::ServerRole { name: g(r, "name"), fixed: g(r, "is_fixed") == "1" }))
+            .collect(),
+        Kind::AppRolesFolder { .. } => rows
+            .map(|r| Node::new(next_id(), g(r, "name"), Kind::Leaf { icon: "👥" }))
+            .collect(),
+        Kind::CredentialsFolder => rows
+            .map(|r| Node::new(next_id(), format!("{} ({})", g(r, "name"), g(r, "credential_identity")), Kind::Leaf { icon: "🔑" }))
             .collect(),
         Kind::SchemasFolder { .. } => rows
             .map(|r| Node::new(next_id(), g(r, "name"), Kind::Leaf { icon: "📂" }))
@@ -480,9 +524,9 @@ pub fn definition_sql(db: &str, schema: &str, name: &str) -> String {
     )
 }
 
-/// Turns `CREATE PROCEDURE` into `CREATE OR ALTER PROCEDURE` for "Modify".
+/// Turns `CREATE PROCEDURE` into `CREATE OR ALTER PROCEDURE` for "Script as CREATE OR ALTER".
 pub fn as_alter(definition: &str) -> String {
-    let lower = definition.to_lowercase();
+    let lower = definition.to_ascii_lowercase();
     if let Some(pos) = lower.find("create") {
         let after = &lower[pos + 6..];
         if !after.trim_start().starts_with("or ") {
@@ -490,6 +534,54 @@ pub fn as_alter(definition: &str) -> String {
         }
     }
     definition.to_string()
+}
+
+/// Turns the `CREATE` (or `CREATE OR ALTER`) that starts a module into `keyword`, e.g. `ALTER` for "Modify".
+pub fn retitle(definition: &str, keyword: &str) -> String {
+    let lower = definition.to_ascii_lowercase();
+    let Some(pos) = lower.find("create") else { return definition.to_string() };
+    let mut end = pos + 6;
+    let rest = lower[end..].trim_start();
+    if let Some(alter) = rest.strip_prefix("or").map(str::trim_start).and_then(|r| r.strip_prefix("alter")) {
+        end = lower.len() - alter.len();
+    }
+    format!("{}{keyword}{}", &definition[..pos], &definition[end..])
+}
+
+/// A view, procedure or function script the way SSMS writes one.
+pub fn script_module(db: &str, schema: &str, name: &str, body: &str) -> String {
+    format!(
+        "USE {}\nGO\n\n/****** Object:  {}.{} ******/\nSET ANSI_NULLS ON\nGO\n\nSET QUOTED_IDENTIFIER ON\nGO\n\n{body}\nGO\n",
+        qi(db),
+        qi(schema),
+        qi(name)
+    )
+}
+
+/// "View Dependencies": what uses this object, and what it uses.
+pub fn dependencies_sql(db: &str, schema: &str, name: &str) -> String {
+    let o = lit(&format!("{}.{}", qi(schema), qi(name)));
+    format!(
+        "USE {}\nGO\n\n-- Objects that depend on {schema}.{name}\n\
+         SELECT DISTINCT OBJECT_SCHEMA_NAME(d.referencing_id) AS [Schema], OBJECT_NAME(d.referencing_id) AS [Name], o.type_desc AS [Type]\n\
+         FROM sys.sql_expression_dependencies d JOIN sys.objects o ON o.object_id = d.referencing_id\n\
+         WHERE d.referenced_id = OBJECT_ID({o})\nORDER BY 1, 2;\n\n\
+         -- Objects that {schema}.{name} depends on\n\
+         SELECT DISTINCT d.referenced_database_name AS [Database], d.referenced_schema_name AS [Schema], d.referenced_entity_name AS [Name], o.type_desc AS [Type]\n\
+         FROM sys.sql_expression_dependencies d LEFT JOIN sys.objects o ON o.object_id = d.referenced_id\n\
+         WHERE d.referencing_id = OBJECT_ID({o})\nORDER BY 2, 3;\n",
+        qi(db)
+    )
+}
+
+/// A Template Browser template pointed at one database, for "New View..." and friends.
+pub fn new_object_script(db: &str, template: &str) -> String {
+    let sql = crate::templates::TEMPLATES.iter().find(|t| t.name == template).map_or("", |t| t.sql);
+    let body = match sql.strip_prefix("USE ") {
+        Some(rest) => rest.split_once("GO\n").map_or(sql, |(_, b)| b.trim_start()),
+        None => sql,
+    };
+    format!("USE {}\nGO\n\n{body}", qi(db))
 }
 
 pub fn exec_sql(db: &str, schema: &str, name: &str) -> String {
@@ -575,6 +667,15 @@ mod tests {
     fn alter() {
         assert_eq!(as_alter("CREATE PROCEDURE x AS SELECT 1"), "CREATE OR ALTER PROCEDURE x AS SELECT 1");
         assert_eq!(as_alter("create or alter view v as select 1"), "create or alter view v as select 1");
+    }
+
+    #[test]
+    fn retitles() {
+        assert_eq!(retitle("CREATE VIEW v AS SELECT 1", "ALTER"), "ALTER VIEW v AS SELECT 1");
+        assert_eq!(retitle("-- x\ncreate or alter proc p as select 1", "ALTER"), "-- x\nALTER proc p as select 1");
+        let s = new_object_script("Shop", "Create Table");
+        assert!(s.starts_with("USE [Shop]\nGO\n\nCREATE TABLE"), "{s}");
+        assert!(new_object_script("Shop", "Create View").starts_with("USE [Shop]\nGO\n\nCREATE OR ALTER VIEW"));
     }
 
     #[test]

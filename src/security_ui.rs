@@ -1,0 +1,482 @@
+//! Login, User and Role Properties dialogs, laid out like SSMS: a page list
+//! on the left, the page on the right, Script / OK / Cancel along the bottom.
+
+use eframe::egui::{self, Align, Color32, Id, Layout, RichText};
+
+use crate::app::App;
+use crate::security::{self, AddPerm, Choices, Form, LoginForm, Perm, PermState, RoleForm, SecDialog, UserForm};
+
+const RED: Color32 = Color32::from_rgb(214, 66, 56);
+const FIELD: f32 = 320.0;
+
+impl App {
+    pub(crate) fn security_dialog(&mut self, ctx: &egui::Context) {
+        let Some(d) = &mut self.security else { return };
+        let title = d.target.title();
+        let (mut close, mut script, mut ok) = (false, false, false);
+        let resp = egui::Modal::new(Id::unique("security_dialog")).show(ctx, |ui| {
+            ui.set_width(800.0);
+            ui.label(RichText::new(&title).size(18.0));
+            ui.add_space(6.0);
+            let SecDialog { form, page, loading, applying, error, add, mapping_row, new_member, .. } = &mut *d;
+            if *loading {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label("Loading…");
+                });
+            } else if let Some(f) = form.as_mut() {
+                ui.horizontal_top(|ui| {
+                    ui.vertical(|ui| {
+                        ui.set_width(150.0);
+                        ui.weak("Select a page");
+                        ui.add_space(4.0);
+                        for (i, p) in f.pages().iter().enumerate() {
+                            if ui.selectable_label(*page == i, *p).clicked() {
+                                *page = i;
+                            }
+                        }
+                    });
+                    ui.separator();
+                    ui.vertical(|ui| {
+                        ui.set_width(610.0);
+                        ui.set_min_height(400.0);
+                        egui::ScrollArea::vertical().id_salt("security_page").max_height(440.0).auto_shrink([false, false]).show(ui, |ui| {
+                            ui.add_enabled_ui(!*applying, |ui| match f {
+                                Form::Login(f) => login_page(ui, f, *page, add, mapping_row),
+                                Form::User(f) => user_page(ui, f, *page, add),
+                                Form::Role(f) => role_page(ui, f, *page, add, new_member),
+                            });
+                        });
+                    });
+                });
+            }
+            if let Some(e) = error.as_ref() {
+                ui.add_space(6.0);
+                ui.add(egui::Label::new(RichText::new(e).color(RED)).wrap());
+            }
+            ui.add_space(10.0);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.button("Cancel").clicked() {
+                    close = true;
+                }
+                let ready = form.is_some() && !*applying;
+                if ui.add_enabled(ready, egui::Button::new("OK")).clicked() {
+                    ok = true;
+                }
+                if ui
+                    .add_enabled(ready, egui::Button::new("Script"))
+                    .on_hover_text("Open the statements in a new query window instead of running them")
+                    .clicked()
+                {
+                    script = true;
+                }
+                if *applying {
+                    ui.spinner();
+                }
+            });
+        });
+        if resp.should_close() && !d.applying {
+            close = true;
+        }
+        if close {
+            self.security = None;
+            return;
+        }
+        if !(script || ok) {
+            return;
+        }
+        let build = if script { Form::script_steps } else { Form::steps };
+        let steps = match d.form.as_ref().map(build) {
+            Some(Ok(steps)) => steps,
+            Some(Err(e)) => {
+                d.error = Some(e);
+                return;
+            }
+            None => return,
+        };
+        let server = d.server;
+        if ok && d.form.as_ref().is_some_and(Form::sends_password) {
+            let unencrypted = self.server(server).is_some_and(|s| s.session.info.encrypt == crate::db::Encrypt::Off);
+            if unencrypted {
+                if let Some(d) = &mut self.security {
+                    d.error = Some(
+                        "This connection uses Encrypt: Off (login only), so the password would cross the network unencrypted. \
+                         Reconnect with Encrypt set to Mandatory or Strict, or use Script and run it over an encrypted connection."
+                            .into(),
+                    );
+                }
+                return;
+            }
+        }
+        if steps.is_empty() {
+            if ok {
+                self.security = None;
+            } else {
+                self.notify("Nothing has changed, so there is nothing to script.", false);
+            }
+        } else if script {
+            let text = security::script_text(&steps);
+            self.new_query(ctx, Some(server), None, &text);
+            self.notify("The script is in a new query window behind this dialog.", false);
+        } else {
+            self.security_apply(security::exec_batch(&steps));
+        }
+    }
+}
+
+/// `SQL_LOGIN` -> "SQL login", `WINDOWS_GROUP` -> "Windows group".
+fn pretty(type_desc: &str) -> String {
+    let s = type_desc.to_lowercase().replace('_', " ");
+    s.replace("sql ", "SQL ").replace("windows", "Windows").replace("external", "Microsoft Entra")
+}
+
+fn combo(ui: &mut egui::Ui, id: &str, value: &mut String, options: &[String], blank: Option<&str>) {
+    let shown = if value.is_empty() { blank.unwrap_or("").to_string() } else { value.clone() };
+    egui::ComboBox::from_id_salt(id).width(FIELD).selected_text(shown).show_ui(ui, |ui| {
+        if let Some(b) = blank {
+            ui.selectable_value(value, String::new(), b);
+        }
+        for o in options {
+            ui.selectable_value(value, o.clone(), o);
+        }
+    });
+}
+
+fn heading(ui: &mut egui::Ui, text: &str) {
+    ui.label(RichText::new(text).strong());
+    ui.add_space(4.0);
+}
+
+// ----- Login --------------------------------------------------------------------
+
+fn login_page(ui: &mut egui::Ui, f: &mut LoginForm, page: usize, add: &mut AddPerm, row: &mut usize) {
+    match page {
+        0 => login_general(ui, f),
+        1 => {
+            heading(ui, "Server roles");
+            ui.weak("Server roles grant server-wide privileges. Every login is in public.");
+            ui.add_space(6.0);
+            for m in &mut f.server_roles {
+                let public = m.name == "public";
+                ui.add_enabled(!public, egui::Checkbox::new(&mut m.member, &m.name));
+            }
+        }
+        2 => login_mapping(ui, f, row),
+        3 => {
+            heading(ui, "Server permissions");
+            perms_ui(ui, &mut f.perms, &f.choices, add, "");
+        }
+        _ => {
+            heading(ui, "Status");
+            egui::Grid::new("login_status").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
+                ui.label("Permission to connect to the database engine:");
+                ui.horizontal(|ui| {
+                    ui.radio_value(&mut f.connect, true, "Grant");
+                    ui.radio_value(&mut f.connect, false, "Deny");
+                });
+                ui.end_row();
+                ui.label("Login:");
+                ui.horizontal(|ui| {
+                    ui.radio_value(&mut f.enabled, true, "Enabled");
+                    ui.radio_value(&mut f.enabled, false, "Disabled");
+                });
+                ui.end_row();
+                if !f.windows {
+                    ui.label("SQL Server authentication:");
+                    ui.add_enabled(f.orig.locked, egui::Checkbox::new(&mut f.locked, "Login is locked out"))
+                        .on_disabled_hover_text("Only a locked-out login can be unlocked");
+                    ui.end_row();
+                }
+            });
+        }
+    }
+}
+
+fn login_general(ui: &mut egui::Ui, f: &mut LoginForm) {
+    heading(ui, "General");
+    egui::Grid::new("login_general").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
+        ui.label("Login name:");
+        let hint = if f.windows { r"DOMAIN\user or DOMAIN\group" } else { "" };
+        ui.add_enabled(f.is_new, egui::TextEdit::singleline(&mut f.name).desired_width(FIELD).hint_text(hint));
+        ui.end_row();
+        if f.is_new {
+            ui.label("Authentication:");
+            ui.vertical(|ui| {
+                ui.radio_value(&mut f.windows, true, "Windows authentication");
+                ui.radio_value(&mut f.windows, false, "SQL Server authentication");
+            });
+        } else {
+            ui.label("Type:");
+            ui.label(pretty(&f.type_desc));
+        }
+        ui.end_row();
+        if !f.windows {
+            let hint = if f.is_new { "" } else { "leave blank to keep the current password" };
+            ui.label("Password:");
+            ui.add(egui::TextEdit::singleline(&mut f.password).password(true).desired_width(FIELD).hint_text(hint));
+            ui.end_row();
+            ui.label("Confirm password:");
+            ui.add(egui::TextEdit::singleline(&mut f.confirm).password(true).desired_width(FIELD));
+            ui.end_row();
+            ui.label("");
+            ui.vertical(|ui| {
+                ui.checkbox(&mut f.check_policy, "Enforce password policy");
+                if !f.check_policy {
+                    f.check_expiration = false;
+                }
+                ui.add_enabled(f.check_policy, egui::Checkbox::new(&mut f.check_expiration, "Enforce password expiration"));
+                let can_force = f.check_expiration && !f.password.is_empty();
+                if !can_force {
+                    f.must_change = false;
+                }
+                ui.add_enabled(can_force, egui::Checkbox::new(&mut f.must_change, "User must change password at next login"))
+                    .on_disabled_hover_text("Needs password expiration and a new password");
+            });
+            ui.end_row();
+        }
+        ui.label("Default database:");
+        combo(ui, "login_db", &mut f.default_db, &f.databases, None);
+        ui.end_row();
+        ui.label("Default language:");
+        combo(ui, "login_lang", &mut f.default_lang, &f.languages, Some("<default>"));
+        ui.end_row();
+    });
+}
+
+fn login_mapping(ui: &mut egui::Ui, f: &mut LoginForm, row: &mut usize) {
+    heading(ui, "Users mapped to this login");
+    if f.mappings.is_empty() {
+        ui.weak("There are no databases you can open.");
+        return;
+    }
+    let login = f.name.clone();
+    egui::Grid::new("login_map").num_columns(4).striped(true).spacing([10.0, 4.0]).show(ui, |ui| {
+        ui.strong("Map");
+        ui.strong("Database");
+        ui.strong("User");
+        ui.strong("Default schema");
+        ui.end_row();
+        for (i, m) in f.mappings.iter_mut().enumerate() {
+            let dbo = m.is_dbo();
+            ui.add_enabled(!dbo, egui::Checkbox::without_text(&mut m.mapped));
+            if ui.selectable_label(*row == i, &m.db).clicked() {
+                *row = i;
+            }
+            ui.add_enabled(m.mapped && m.original_user.is_none(), egui::TextEdit::singleline(&mut m.user).desired_width(150.0).hint_text(login.as_str()));
+            ui.add_enabled(m.mapped && !dbo, egui::TextEdit::singleline(&mut m.default_schema).desired_width(130.0).hint_text("dbo"));
+            ui.end_row();
+        }
+    });
+    ui.add_space(10.0);
+    let Some(m) = f.mappings.get_mut(*row) else { return };
+    heading(ui, &format!("Database role membership for: {}", m.db));
+    if m.is_dbo() {
+        ui.weak("This login owns the database, so it maps to dbo, which can do everything in it.");
+        return;
+    }
+    if !m.mapped {
+        ui.weak("Tick Map above to give this login a user in this database.");
+    }
+    let can = m.mapped;
+    for r in &mut m.roles {
+        ui.add_enabled(can, egui::Checkbox::new(&mut r.member, &r.name));
+    }
+}
+
+// ----- Database user ------------------------------------------------------------
+
+fn user_page(ui: &mut egui::Ui, f: &mut UserForm, page: usize, add: &mut AddPerm) {
+    match page {
+        0 => {
+            heading(ui, "General");
+            egui::Grid::new("user_general").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
+                ui.label("User name:");
+                ui.add_enabled(f.is_new, egui::TextEdit::singleline(&mut f.name).desired_width(FIELD));
+                ui.end_row();
+                if f.is_new {
+                    ui.label("User type:");
+                    egui::ComboBox::from_id_salt("user_type")
+                        .width(FIELD)
+                        .selected_text(if f.with_login { "SQL user with login" } else { "SQL user without login" })
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut f.with_login, true, "SQL user with login");
+                            ui.selectable_value(&mut f.with_login, false, "SQL user without login");
+                        });
+                    ui.end_row();
+                    if f.with_login {
+                        ui.label("Login name:");
+                        let before = f.login.clone();
+                        combo(ui, "user_login", &mut f.login, &f.logins, None);
+                        // Name the user after its login unless a name was typed.
+                        if f.login != before && (f.name.is_empty() || f.name == before) {
+                            f.name = f.login.clone();
+                        }
+                        ui.end_row();
+                    }
+                } else {
+                    ui.label("Type:");
+                    ui.label(pretty(&f.type_desc));
+                    ui.end_row();
+                    ui.label("Login name:");
+                    ui.label(if f.login.is_empty() { "(none)" } else { f.login.as_str() });
+                    ui.end_row();
+                }
+                ui.label("Default schema:");
+                combo(ui, "user_schema", &mut f.default_schema, &f.choices.schemas, None);
+                ui.end_row();
+            });
+        }
+        1 => {
+            heading(ui, "Schemas owned by this user");
+            ui.weak("Ticking a schema makes this user its owner. To hand a schema to someone else, open that user.");
+            ui.add_space(6.0);
+            for s in &mut f.owned_schemas {
+                ui.add_enabled(!s.original, egui::Checkbox::new(&mut s.member, &s.name));
+            }
+        }
+        2 => {
+            heading(ui, "Database role membership");
+            for r in &mut f.roles {
+                ui.checkbox(&mut r.member, &r.name);
+            }
+        }
+        _ => {
+            heading(ui, "Permissions in this database");
+            perms_ui(ui, &mut f.perms, &f.choices, add, &f.db);
+        }
+    }
+}
+
+// ----- Roles ------------------------------------------------------------------
+
+fn role_page(ui: &mut egui::Ui, f: &mut RoleForm, page: usize, add: &mut AddPerm, new_member: &mut String) {
+    if page == 1 {
+        heading(ui, "Permissions");
+        let db = f.db.clone().unwrap_or_default();
+        perms_ui(ui, &mut f.perms, &f.choices, add, &db);
+        return;
+    }
+    heading(ui, "General");
+    egui::Grid::new("role_general").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
+        ui.label("Role name:");
+        ui.add_enabled(f.is_new, egui::TextEdit::singleline(&mut f.name).desired_width(FIELD));
+        ui.end_row();
+        ui.label("Owner:");
+        ui.add_enabled_ui(!f.fixed, |ui| combo(ui, "role_owner", &mut f.owner, &f.candidates, Some("<default>")));
+        ui.end_row();
+    });
+    if f.fixed {
+        ui.add_space(4.0);
+        ui.weak("This is a fixed role: its permissions are built in, and only its members can change.");
+    }
+    ui.add_space(10.0);
+    heading(ui, "Members of this role");
+    let mut remove = None;
+    if f.members.is_empty() {
+        ui.weak("No members yet.");
+    }
+    egui::Grid::new("role_members").num_columns(2).striped(true).spacing([12.0, 4.0]).show(ui, |ui| {
+        for (i, m) in f.members.iter().enumerate() {
+            ui.label(m);
+            if ui.small_button("Remove").clicked() {
+                remove = Some(i);
+            }
+            ui.end_row();
+        }
+    });
+    if let Some(i) = remove {
+        f.members.remove(i);
+    }
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        let available: Vec<String> = f.candidates.iter().filter(|c| !f.members.contains(c)).cloned().collect();
+        if !available.contains(new_member) {
+            new_member.clear();
+        }
+        combo(ui, "role_add_member", new_member, &available, Some("Choose a member to add"));
+        if ui.add_enabled(!new_member.is_empty(), egui::Button::new("Add")).clicked() {
+            f.members.push(std::mem::take(new_member));
+        }
+    });
+}
+
+// ----- Securables ---------------------------------------------------------------
+
+fn perms_ui(ui: &mut egui::Ui, perms: &mut Vec<Perm>, choices: &Choices, add: &mut AddPerm, db: &str) {
+    if perms.is_empty() {
+        ui.weak("No explicit permissions. Add one below.");
+    } else {
+        egui::Grid::new("perms").num_columns(3).striped(true).spacing([12.0, 4.0]).show(ui, |ui| {
+            ui.strong("Securable");
+            ui.strong("Permission");
+            ui.strong("State");
+            ui.end_row();
+            for (i, p) in perms.iter_mut().enumerate() {
+                ui.label(p.on.label(db));
+                ui.label(&p.permission);
+                let changed = p.state != p.original;
+                let text = if changed { RichText::new(format!("{} •", p.state.label())).strong() } else { RichText::new(p.state.label()) };
+                egui::ComboBox::from_id_salt(("perm_state", i)).width(120.0).selected_text(text).show_ui(ui, |ui| {
+                    for s in PermState::ALL {
+                        ui.selectable_value(&mut p.state, s, s.label());
+                    }
+                });
+                ui.end_row();
+            }
+        });
+        ui.weak("• changed. Revoke removes the permission.");
+    }
+    ui.add_space(10.0);
+    heading(ui, "Add a permission");
+    let classes = choices.classes();
+    if add.class >= classes.len() {
+        add.class = 0;
+    }
+    ui.horizontal_wrapped(|ui| {
+        egui::ComboBox::from_id_salt("add_class").width(90.0).selected_text(classes[add.class]).show_ui(ui, |ui| {
+            for (i, c) in classes.iter().enumerate() {
+                if ui.selectable_value(&mut add.class, i, *c).clicked() {
+                    add.target = 0;
+                    add.permission = 0;
+                }
+            }
+        });
+        let targets = choices.targets(add.class);
+        if targets.is_empty() {
+            ui.weak("Nothing of this kind in the database.");
+            return;
+        }
+        if add.target >= targets.len() {
+            add.target = 0;
+        }
+        egui::ComboBox::from_id_salt("add_target").width(190.0).selected_text(targets[add.target].label(db)).show_ui(ui, |ui| {
+            for (i, t) in targets.iter().enumerate() {
+                ui.selectable_value(&mut add.target, i, t.label(db));
+            }
+        });
+        let list = choices.permissions(targets[add.target].class());
+        if list.is_empty() {
+            ui.weak("No permissions apply.");
+            return;
+        }
+        if add.permission >= list.len() {
+            add.permission = 0;
+        }
+        egui::ComboBox::from_id_salt("add_perm").width(210.0).selected_text(list[add.permission]).show_ui(ui, |ui| {
+            for (i, p) in list.iter().enumerate() {
+                ui.selectable_value(&mut add.permission, i, *p);
+            }
+        });
+        if add.state == PermState::None {
+            add.state = PermState::Grant;
+        }
+        egui::ComboBox::from_id_salt("add_state").width(100.0).selected_text(add.state.label()).show_ui(ui, |ui| {
+            for s in [PermState::Grant, PermState::WithGrant, PermState::Deny] {
+                ui.selectable_value(&mut add.state, s, s.label());
+            }
+        });
+        if ui.button("Add").clicked() {
+            security::add_perm(perms, targets[add.target].clone(), list[add.permission], add.state);
+        }
+    });
+}

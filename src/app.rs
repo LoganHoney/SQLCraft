@@ -15,6 +15,7 @@ use crate::batch::{self, Batch};
 use crate::db::{ColumnInfo, ConnectionInfo, Event, Message, Request, ServerInfo, Session, Table};
 use crate::explorer::{self, Kind, Node};
 use crate::format::{csv_field, lit, qi};
+use crate::security::{self, SecDialog, Target};
 use crate::settings::{self, Settings};
 use crate::templates::Param;
 use crate::theme;
@@ -252,27 +253,56 @@ pub(crate) enum ScriptKind {
     Update,
     Delete,
     Drop(&'static str),
+    DropAndCreate(&'static str),
     Modify,
+    Alter,
+    CreateOrAlter,
     Definition,
     Execute,
+}
+
+/// Where "Script ... as" sends its script, as in SSMS.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Dest {
+    Window,
+    File,
+    Clipboard,
+}
+
+/// A tree node whose name is being edited in place.
+pub(crate) struct Rename {
+    pub server: u64,
+    pub node: u64,
+    pub text: String,
+    pub focused: bool,
 }
 
 /// Why an Object Explorer fetch was sent.
 enum Pending {
     Children { server: u64, node: u64 },
     Databases { server: u64 },
-    Script { server: u64, db: String, schema: String, name: String, kind: ScriptKind, run: bool },
+    Script { server: u64, db: String, schema: String, name: String, kind: ScriptKind, run: bool, dest: Dest },
     Properties { server: u64, node: u64 },
+    Renamed { server: u64, folder: Kind },
+    SecurityLoad { dialog: u64 },
+    SecurityApply { dialog: u64 },
 }
 
 pub(crate) enum Action {
     Expand { server: u64, node: u64 },
     Refresh { server: u64, node: u64 },
     NewQuery { server: u64, db: Option<String> },
-    Script { server: u64, db: String, schema: String, name: String, kind: ScriptKind, run: bool },
+    Script { server: u64, db: String, schema: String, name: String, kind: ScriptKind, run: bool, dest: Dest },
     Disconnect { server: u64 },
+    StartRename { server: u64, node: u64 },
+    Rename { server: u64, node: u64, to: String },
+    ShowProperties,
     CollapseAll,
     OpenTemplate(usize),
+    /// Open a Login, User or Role dialog.
+    Security { server: u64, target: Target },
+    /// Open a ready-made script in a new query window.
+    OpenScript { server: u64, db: Option<String>, sql: String, run: bool },
 }
 
 /// Results of background work that is not tied to one connection.
@@ -389,6 +419,8 @@ pub struct App {
     pub(crate) goto: Option<String>,
     pub(crate) template_params: Option<(u64, Vec<Param>)>,
     pub(crate) props: Properties,
+    pub(crate) security: Option<SecDialog>,
+    pub(crate) renaming: Option<Rename>,
     pub(crate) output: Vec<String>,
     pub(crate) msg_tx: std_mpsc::Sender<AppMsg>,
     msg_rx: std_mpsc::Receiver<AppMsg>,
@@ -440,6 +472,8 @@ impl App {
             goto: None,
             template_params: None,
             props: Properties { node: None, title: String::new(), loading: false, rows: Vec::new() },
+            security: None,
+            renaming: None,
             output: Vec::new(),
             msg_tx,
             msg_rx,
@@ -1488,7 +1522,44 @@ impl App {
                 }
                 self.next_id = next;
             }
-            Pending::Script { server, db, schema, name, kind, run } => {
+            Pending::SecurityLoad { dialog } => {
+                let Some(d) = self.security.as_mut().filter(|d| d.id == dialog) else { return };
+                d.loading = false;
+                match result.and_then(|tables| security::parse(&d.target, &tables)) {
+                    Ok(form) => d.form = Some(form),
+                    Err(e) => d.error = Some(e),
+                }
+            }
+            Pending::SecurityApply { dialog } => {
+                let Some(d) = self.security.as_mut().filter(|d| d.id == dialog) else { return };
+                d.applying = false;
+                match result {
+                    Ok(_) => {
+                        let (server, target) = (d.server, d.target.clone());
+                        self.security = None;
+                        self.notify("Changes saved.", false);
+                        self.refresh_security_folders(ctx, server, &target);
+                    }
+                    Err(e) => {
+                        d.error = Some(format!(
+                            "{e}\nChanges before this error were saved. Close and reopen the dialog to see the current settings."
+                        ))
+                    }
+                }
+            }
+            Pending::Renamed { server, folder } => match result {
+                Ok(_) => {
+                    let mut ids = Vec::new();
+                    if let Some(s) = self.server(server) {
+                        find_loaded(&s.root, std::slice::from_ref(&folder), &mut ids);
+                    }
+                    for node in ids {
+                        self.apply(ctx, Action::Refresh { server, node });
+                    }
+                }
+                Err(e) => self.notify(e, true),
+            },
+            Pending::Script { server, db, schema, name, kind, run, dest } => {
                 let tables = match result {
                     Ok(t) => t,
                     Err(e) => {
@@ -1516,21 +1587,34 @@ impl App {
                     ScriptKind::Insert => explorer::script_insert(&db, &schema, &name, &columns()),
                     ScriptKind::Update => explorer::script_update(&db, &schema, &name, &columns()),
                     ScriptKind::Execute => explorer::script_exec(&db, &schema, &name, &first),
-                    ScriptKind::Modify | ScriptKind::Definition => {
+                    ScriptKind::DropAndCreate("TABLE") => {
+                        let create = explorer::script_create_table(&db, &schema, &name, &tables);
+                        let header = format!("USE {}\nGO\n\n", qi(&db));
+                        format!("{}\n{}", explorer::script_drop(&db, "TABLE", &schema, &name), create.strip_prefix(&header).unwrap_or(&create))
+                    }
+                    ScriptKind::Modify | ScriptKind::Alter | ScriptKind::CreateOrAlter | ScriptKind::Definition | ScriptKind::DropAndCreate(_) => {
                         let def = first.rows.first().and_then(|r| r[0].clone());
                         let Some(def) = def else {
                             self.notify("The definition is encrypted or you lack VIEW DEFINITION permission.", true);
                             return;
                         };
-                        let body = if matches!(kind, ScriptKind::Modify) { explorer::as_alter(&def) } else { def };
-                        format!("USE {}\nGO\n\n{}\nGO\n", qi(&db), body.trim_end())
+                        let body = match &kind {
+                            ScriptKind::Alter | ScriptKind::Modify => explorer::retitle(&def, "ALTER"),
+                            ScriptKind::CreateOrAlter => explorer::as_alter(&def),
+                            _ => def,
+                        };
+                        let module = explorer::script_module(&db, &schema, &name, body.trim_end());
+                        match kind {
+                            ScriptKind::DropAndCreate(what) => {
+                                let header = format!("USE {}\nGO\n\n", qi(&db));
+                                format!("{}\n{}", explorer::script_drop(&db, what, &schema, &name), module.strip_prefix(&header).unwrap_or(&module))
+                            }
+                            _ => module,
+                        }
                     }
                     ScriptKind::Delete | ScriptKind::Drop(_) => unreachable!("scripted without a fetch"),
                 };
-                let tab = self.new_query(ctx, Some(server), Some(db), &sql);
-                if run {
-                    self.execute(ctx, tab);
-                }
+                self.deliver(ctx, server, db, sql, dest, run);
             }
         }
     }
@@ -1577,19 +1661,21 @@ impl App {
             Action::NewQuery { server, db } => {
                 self.new_query(ctx, Some(server), db, "");
             }
-            Action::Script { server, db, schema, name, kind, run } => {
+            Action::Script { server, db, schema, name, kind, run, dest } => {
                 let sql = match &kind {
                     ScriptKind::Delete => Some(explorer::script_delete(&db, &schema, &name)),
                     ScriptKind::Drop(what) => Some(explorer::script_drop(&db, what, &schema, &name)),
                     _ => None,
                 };
                 if let Some(sql) = sql {
-                    self.new_query(ctx, Some(server), Some(db), &sql);
+                    self.deliver(ctx, server, db, sql, dest, false);
                     return;
                 }
                 let fetch_sql = match &kind {
-                    ScriptKind::Create => explorer::table_definition_sql(&db, &schema, &name),
-                    ScriptKind::Modify | ScriptKind::Definition => explorer::definition_sql(&db, &schema, &name),
+                    ScriptKind::Create | ScriptKind::DropAndCreate("TABLE") => explorer::table_definition_sql(&db, &schema, &name),
+                    ScriptKind::Modify | ScriptKind::Alter | ScriptKind::CreateOrAlter | ScriptKind::Definition | ScriptKind::DropAndCreate(_) => {
+                        explorer::definition_sql(&db, &schema, &name)
+                    }
                     ScriptKind::Execute => explorer::exec_sql(&db, &schema, &name),
                     _ => format!(
                         "SELECT c.name, t.name AS type_name, c.max_length, c.precision, c.scale FROM {d}.sys.columns c \
@@ -1598,7 +1684,7 @@ impl App {
                         o = lit(&format!("{}.{}.{}", qi(&db), qi(&schema), qi(&name)))
                     ),
                 };
-                self.fetch(server, fetch_sql, Pending::Script { server, db, schema, name, kind, run });
+                self.fetch(server, fetch_sql, Pending::Script { server, db, schema, name, kind, run, dest });
             }
             Action::Disconnect { server } => {
                 if let Some(s) = self.server(server) {
@@ -1615,6 +1701,49 @@ impl App {
                     collapse(ctx, s.id, &s.root);
                 }
             }
+            Action::Security { server, target } => {
+                let id = self.id();
+                self.security = Some(SecDialog::new(id, server, target.clone()));
+                self.fetch(server, security::load_sql(&target), Pending::SecurityLoad { dialog: id });
+            }
+            Action::OpenScript { server, db, sql, run } => {
+                let tab = self.new_query(ctx, Some(server), db, &sql);
+                if run {
+                    self.execute(ctx, tab);
+                }
+            }
+            Action::ShowProperties => self.show_pane(Pane::Properties),
+            Action::StartRename { server, node } => {
+                let text = self.server_mut(server).and_then(|s| s.root.find_mut(node)).and_then(|n| match &n.kind {
+                    Kind::Table { name, .. } | Kind::View { name, .. } | Kind::Procedure { name, .. } | Kind::Function { name, .. } => Some(name.clone()),
+                    _ => None,
+                });
+                if let Some(text) = text {
+                    self.selected_node = Some((server, node));
+                    self.renaming = Some(Rename { server, node, text, focused: false });
+                }
+            }
+            Action::Rename { server, node, to } => {
+                let kind = self.server_mut(server).and_then(|s| s.root.find_mut(node)).map(|n| n.kind.clone());
+                let (db, schema, name, folder) = match kind {
+                    Some(Kind::Table { db, schema, name }) => (db.clone(), schema, name, Kind::TablesFolder { db }),
+                    Some(Kind::View { db, schema, name }) => (db.clone(), schema, name, Kind::ViewsFolder { db }),
+                    Some(Kind::Procedure { db, schema, name }) => (db.clone(), schema, name, Kind::ProceduresFolder { db }),
+                    Some(Kind::Function { db, schema, name, .. }) => (db.clone(), schema, name, Kind::FunctionsFolder { db }),
+                    _ => return,
+                };
+                let to = to.trim().to_string();
+                if to.is_empty() || to == name {
+                    return;
+                }
+                let sql = format!(
+                    "EXEC {}.sys.sp_rename @objname = {}, @newname = {}",
+                    qi(&db),
+                    lit(&format!("{}.{}", qi(&schema), qi(&name))),
+                    lit(&to)
+                );
+                self.fetch(server, sql, Pending::Renamed { server, folder });
+            }
             Action::OpenTemplate(i) => {
                 let t = &crate::templates::TEMPLATES[i];
                 let id = self.new_query(ctx, None, None, t.sql);
@@ -1622,6 +1751,62 @@ impl App {
                     tab.title = format!("{}.sql", t.name.replace(' ', ""));
                 }
             }
+        }
+    }
+
+    /// Sends a "Script ... as" result where the menu asked for it.
+    fn deliver(&mut self, ctx: &egui::Context, server: u64, db: String, sql: String, dest: Dest, run: bool) {
+        match dest {
+            Dest::Window => {
+                let tab = self.new_query(ctx, Some(server), Some(db), &sql);
+                if run {
+                    self.execute(ctx, tab);
+                }
+            }
+            Dest::Clipboard => {
+                ctx.copy_text(sql);
+                self.notify("Script copied to the clipboard.", false);
+            }
+            Dest::File => {
+                let tx = self.msg_tx.clone();
+                self.rt.spawn(async move {
+                    if let Some(f) = rfd::AsyncFileDialog::new()
+                        .set_title("Save As")
+                        .set_file_name("SQLQuery.sql")
+                        .add_filter("SQL Server files", &["sql"])
+                        .save_file()
+                        .await
+                    {
+                        let _ = tx.send(AppMsg::ExportCsv { path: f.path().to_path_buf(), csv: sql });
+                    }
+                });
+            }
+        }
+    }
+
+    /// Runs the dialog's changes on its server; the answer arrives in `on_fetched`.
+    pub(crate) fn security_apply(&mut self, sql: String) {
+        let Some(d) = &mut self.security else { return };
+        d.applying = true;
+        d.error = None;
+        let (server, dialog) = (d.server, d.id);
+        self.fetch(server, sql, Pending::SecurityApply { dialog });
+    }
+
+    /// Refreshes the loaded Object Explorer folders a security change shows up in.
+    fn refresh_security_folders(&mut self, ctx: &egui::Context, server: u64, target: &Target) {
+        let wanted: Vec<Kind> = match target {
+            Target::Login(_) => vec![Kind::LoginsFolder],
+            Target::ServerRole(_) => vec![Kind::ServerRolesFolder],
+            Target::User { db, .. } => vec![Kind::UsersFolder { db: db.clone() }],
+            Target::DbRole { db, .. } => vec![Kind::DbRolesFolder { db: db.clone() }],
+        };
+        let mut ids = Vec::new();
+        if let Some(s) = self.server(server) {
+            find_loaded(&s.root, &wanted, &mut ids);
+        }
+        for node in ids {
+            self.apply(ctx, Action::Refresh { server, node });
         }
     }
 
@@ -1640,6 +1825,15 @@ impl App {
 
     pub(crate) fn status_color(&self, tab: &QueryTab) -> Option<Color32> {
         tab.session.as_ref().and_then(|s| s.info.color).map(|[r, g, b]| Color32::from_rgb(r, g, b))
+    }
+}
+
+fn find_loaded(node: &Node, wanted: &[Kind], out: &mut Vec<u64>) {
+    if wanted.contains(&node.kind) && node.children.is_some() {
+        out.push(node.id);
+    }
+    for c in node.children.iter().flatten() {
+        find_loaded(c, wanted, out);
     }
 }
 
