@@ -1,7 +1,7 @@
 //! Login, user, role and object (table, view, procedure, function) properties dialogs, laid out as a page list
 //! on the left, the page on the right, Script / OK / Cancel along the bottom.
 
-use eframe::egui::{self, Align, Color32, Id, Layout, RichText};
+use eframe::egui::{self, Color32, Id, RichText};
 
 use crate::app::App;
 use crate::security::{self, AddPerm, Choices, ExtProp, Form, LoginForm, ObjKind, ObjectForm, Perm, PermState, RoleForm, SecDialog, UserForm};
@@ -25,38 +25,14 @@ impl App {
                     ui.label("Loading…");
                 });
             } else if let Some(f) = form.as_mut() {
-                ui.horizontal_top(|ui| {
-                    ui.vertical(|ui| {
-                        ui.set_width(150.0);
-                        ui.weak("Select a page");
-                        ui.add_space(4.0);
-                        for (i, p) in f.pages().iter().enumerate() {
-                            if ui.selectable_label(*page == i, *p).clicked() {
-                                *page = i;
-                            }
-                        }
-                    });
-                    ui.separator();
-                    ui.vertical(|ui| {
-                        ui.set_width(610.0);
-                        ui.set_min_height(400.0);
-                        egui::ScrollArea::vertical().id_salt("security_page").max_height(440.0).auto_shrink([false, false]).show(ui, |ui| {
-                            ui.add_enabled_ui(!*applying, |ui| match f {
-                                Form::Login(f) => login_page(ui, f, *page, add, mapping_row),
-                                Form::User(f) => user_page(ui, f, *page, add),
-                                Form::Role(f) => role_page(ui, f, *page, add, new_member),
-                                Form::Object(f) => object_page(ui, f, *page, add),
-                            });
-                        });
-                    });
-                });
+                pages_layout(ui, f, page, *applying, add, mapping_row, new_member);
             }
             if let Some(e) = error.as_ref() {
                 ui.add_space(6.0);
                 ui.add(egui::Label::new(RichText::new(e).color(RED)).wrap());
             }
             ui.add_space(10.0);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            crate::dialogs::button_row(ui, |ui| {
                 if ui.button("Cancel").clicked() {
                     close = true;
                 }
@@ -123,6 +99,52 @@ impl App {
             self.security_apply(security::exec_batch(&steps));
         }
     }
+}
+
+/// Height of the page area.
+const PAGE_HEIGHT: f32 = 440.0;
+
+/// The page list on the left and the chosen page on the right.
+fn pages_layout(
+    ui: &mut egui::Ui,
+    f: &mut Form,
+    page: &mut usize,
+    applying: bool,
+    add: &mut AddPerm,
+    mapping_row: &mut usize,
+    new_member: &mut String,
+) {
+    ui.horizontal_top(|ui| {
+        ui.vertical(|ui| {
+            ui.set_width(150.0);
+            ui.weak("Select a page");
+            ui.add_space(4.0);
+            for (i, p) in f.pages().iter().enumerate() {
+                if ui.selectable_label(*page == i, *p).clicked() {
+                    *page = i;
+                }
+            }
+        });
+        // A plain separator stretches to the height it is offered, which in a
+        // dialog that sizes itself to its contents grows every frame.
+        ui.add_sized([8.0, PAGE_HEIGHT], egui::Separator::default().vertical());
+        ui.vertical(|ui| {
+            ui.set_width(610.0);
+            egui::ScrollArea::vertical()
+                .id_salt("security_page")
+                .min_scrolled_height(PAGE_HEIGHT)
+                .max_height(PAGE_HEIGHT)
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    ui.add_enabled_ui(!applying, |ui| match f {
+                        Form::Login(f) => login_page(ui, f, *page, add, mapping_row),
+                        Form::User(f) => user_page(ui, f, *page, add),
+                        Form::Role(f) => role_page(ui, f, *page, add, new_member),
+                        Form::Object(f) => object_page(ui, f, *page, add),
+                    });
+                });
+        });
+    });
 }
 
 /// `SQL_LOGIN` -> "SQL login", `WINDOWS_GROUP` -> "Windows group".
@@ -622,5 +644,68 @@ fn object_props(ui: &mut egui::Ui, props: &mut Vec<ExtProp>, noun: &str) {
     }
     if ui.button("Add a property").clicked() {
         props.push(ExtProp { name: String::new(), original: None, value: String::new(), delete: false });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::security::{ObjPerm, Securable};
+
+    fn form(kind: ObjKind) -> ObjectForm {
+        ObjectForm {
+            kind,
+            db: "Shop".into(),
+            schema: "dbo".into(),
+            name: "vOrders".into(),
+            general: vec![("Name", "vOrders".into()), ("Bound to its tables (schema binding)", "No".into())],
+            perms: vec![ObjPerm {
+                grantee: "app_read".into(),
+                grantor: "dbo".into(),
+                perm: Perm { on: Securable::Object { schema: "dbo".into(), name: "vOrders".into() }, permission: "SELECT".into(), original: PermState::Grant, state: PermState::Grant },
+            }],
+            column_perms: 0,
+            principals: vec!["app_read".into(), "public".into()],
+            builtin: vec!["SELECT".into(), "UPDATE".into()],
+            filters: Vec::new(),
+            props: vec![ExtProp { name: "MS_Description".into(), original: Some("x".into()), value: "x".into(), delete: false }],
+        }
+    }
+
+    /// Lays the dialog out like `security_dialog` for many frames and returns the modal's size per frame.
+    fn sizes(kind: ObjKind, page: usize) -> Vec<egui::Vec2> {
+        let ctx = egui::Context::default();
+        let mut f = Form::Object(form(kind));
+        let (mut page, mut add, mut row, mut member) = (page, AddPerm::default(), 0, String::new());
+        let mut out = Vec::new();
+        for _ in 0..30 {
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1000.0))), ..Default::default() };
+            let mut full = ctx.run_pass(input, |ctx| {
+                let resp = egui::Modal::new(Id::unique("t")).show(ctx, |ui| {
+                    ui.set_width(800.0);
+                    ui.label(RichText::new("Table: dbo.Orders").size(18.0));
+                    pages_layout(ui, &mut f, &mut page, false, &mut add, &mut row, &mut member);
+                    ui.add_space(10.0);
+                    crate::dialogs::button_row(ui, |ui| {
+                        let _ = ui.button("Cancel");
+                        let _ = ui.button("OK");
+                    });
+                });
+                out.push(resp.response.rect.size());
+            });
+            full.textures_delta.clear();
+        }
+        out
+    }
+
+    #[test]
+    fn object_dialog_size_is_stable() {
+        for kind in [ObjKind::Table, ObjKind::View, ObjKind::Procedure] {
+            for page in 0..4 {
+                let s = sizes(kind, page);
+                assert_eq!(s[1], s[29], "{kind:?} page {page} keeps changing size");
+                assert!(s[29].y < 700.0, "{kind:?} page {page} is {:?}", s[29]);
+            }
+        }
     }
 }

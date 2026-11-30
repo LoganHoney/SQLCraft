@@ -9,6 +9,15 @@ use crate::db::{self, ConnectionInfo};
 use crate::settings;
 use crate::theme::{self, ThemeKind};
 
+/// The OK / Cancel row along the bottom of a dialog, right-aligned and one
+/// button high. A plain right-to-left layout takes all the height it is
+/// offered, and in a dialog that sizes itself to its contents that makes the
+/// dialog grow a little more every frame.
+pub(crate) fn button_row(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    let size = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
+    ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), add);
+}
+
 impl App {
     pub(crate) fn connect_dialog(&mut self, ctx: &egui::Context) {
         if let Some(d) = &mut self.connect
@@ -155,7 +164,7 @@ impl App {
                 });
             });
             ui.add_space(10.0);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            button_row(ui, |ui| {
                 if ui.button("Cancel").clicked() {
                     cancel = true;
                 }
@@ -226,7 +235,7 @@ impl App {
             ui.add_space(6.0);
             ui.label(text);
             ui.add_space(12.0);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            button_row(ui, |ui| {
                 if ui.button("Cancel").clicked() {
                     choice = Some(0);
                 }
@@ -295,7 +304,7 @@ impl App {
                 ui.end_row();
             });
             ui.add_space(10.0);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            button_row(ui, |ui| {
                 if ui.button("OK").clicked() {
                     close = true;
                 }
@@ -323,7 +332,7 @@ impl App {
                 go = text.trim().parse::<usize>().ok();
             }
             ui.add_space(8.0);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            button_row(ui, |ui| {
                 if ui.button("Cancel").clicked() {
                     close = true;
                 }
@@ -366,7 +375,7 @@ impl App {
                 }
             });
             ui.add_space(10.0);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            button_row(ui, |ui| {
                 if ui.button("Cancel").clicked() {
                     close = true;
                 }
