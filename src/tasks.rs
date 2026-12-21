@@ -25,6 +25,14 @@ pub(crate) enum Task {
     Backup { db: String },
     Restore { db: Option<String> },
     GenScripts { db: String },
+    /// Table, View, Stored Procedure or Function Properties.
+    ObjProps { db: String, schema: String, name: String, kind: crate::security::ObjKind },
+}
+
+/// Another dialog a page asks to open at its Permissions page.
+pub(crate) enum Open {
+    ServerPerms,
+    SchemaPerms { db: String, schema: String },
 }
 
 /// Which request of a dialog a fetch answers.
@@ -44,6 +52,7 @@ pub(crate) struct Out {
     pub deliver: Option<(String, Dest, bool)>,
     pub close: bool,
     pub notify: Option<String>,
+    pub open: Option<Open>,
 }
 
 pub(crate) trait TaskForm {
@@ -86,6 +95,8 @@ pub(crate) struct Dialog {
     pub login: String,
     /// A node to refresh after OK (Delete refreshes the folder it came from).
     pub refresh_node: Option<u64>,
+    /// The page to show once the form has loaded ("Permissions").
+    pub start_page: Option<String>,
 }
 
 impl Task {
@@ -104,6 +115,7 @@ impl Task {
             Task::Restore { db: Some(db) } => format!("Restore Database - {db}"),
             Task::Restore { db: None } => "Restore Database".into(),
             Task::GenScripts { db } => format!("Generate and Publish Scripts - {db}"),
+            Task::ObjProps { name, kind, .. } => format!("{} Properties - {name}", crate::objprops::title_noun(*kind)),
         }
     }
 
@@ -140,6 +152,7 @@ impl Task {
                  SELECT name, recovery_model_desc FROM sys.databases ORDER BY name;"
                 .into(),
             Task::GenScripts { db } => crate::genscripts::load_sql(db),
+            Task::ObjProps { db, schema, name, kind } => crate::objprops::load_sql(db, schema, name, *kind),
         })
     }
 
@@ -159,6 +172,7 @@ impl Task {
             Task::Backup { db } => Box::new(BackupForm::new(db, &t(0), &t(1))),
             Task::Restore { db } => Box::new(RestoreForm::new(db, &t(0), &t(1), &t(2))),
             Task::GenScripts { db } => Box::new(crate::genscripts::GenForm::new(db, tables)),
+            Task::ObjProps { db, schema, name, kind } => Box::new(crate::objprops::ObjPropsForm::parse(&db, &schema, &name, kind, server_name, tables)?),
         })
     }
 }
@@ -174,7 +188,7 @@ impl App {
             .unwrap_or_default();
         let title = task.title();
         let sql = task.load_sql();
-        let mut d = Dialog { id, server, title, page: 0, task: Some(task), form: None, busy: true, error: None, server_name, login, refresh_node: None };
+        let mut d = Dialog { id, server, title, page: 0, task: Some(task), form: None, busy: true, error: None, server_name, login, refresh_node: None, start_page: None };
         match sql {
             Some(sql) => {
                 self.dialogs.push(d);
@@ -218,6 +232,7 @@ impl App {
             server_name,
             login,
             refresh_node: parent,
+            start_page: None,
         });
     }
 
@@ -234,7 +249,12 @@ impl App {
                 d.busy = false;
                 match (result, d.task.take()) {
                     (Ok(tables), Some(task)) => match task.build(&tables, &d.server_name) {
-                        Ok(f) => d.form = Some(f),
+                        Ok(f) => {
+                            if let Some(p) = d.start_page.take() {
+                                d.page = f.pages().iter().position(|x| *x == p).unwrap_or(0);
+                            }
+                            d.form = Some(f);
+                        }
                         Err(e) => d.error = Some(e),
                     },
                     (Err(e), _) => d.error = Some(e),
@@ -288,6 +308,24 @@ impl App {
         }
         if out.close {
             self.dialogs.retain(|d| d.id != id);
+        }
+        match out.open {
+            Some(Open::ServerPerms) => self.open_task_at(server, Task::ServerProps, "Permissions"),
+            Some(Open::SchemaPerms { db, schema }) => {
+                self.apply(ctx, Action::Security { server, target: crate::security::Target::Schema { db, name: Some(schema) } });
+                if let Some(d) = self.security.as_mut() {
+                    d.page = 1;
+                }
+            }
+            None => {}
+        }
+    }
+
+    /// Opens a task with `page` showing (once its form has loaded).
+    pub(crate) fn open_task_at(&mut self, server: u64, task: Task, page: &str) {
+        self.open_task(server, task);
+        if let Some(d) = self.dialogs.last_mut() {
+            d.start_page = Some(page.to_string());
         }
     }
 

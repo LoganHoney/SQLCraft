@@ -15,6 +15,7 @@ mod activity;
 mod dbprops;
 mod editrows;
 mod genscripts;
+mod objprops;
 mod intellisense;
 mod props;
 mod scripting;

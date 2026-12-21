@@ -426,11 +426,17 @@ impl DbForm {
 }
 
 impl TaskForm for DbForm {
+    fn fetched(&mut self, n: u32, r: Result<Vec<crate::db::Table>, String>, _out: &mut Out) {
+        if n == props::EFFECTIVE {
+            self.perms.fetched(r);
+        }
+    }
+
     fn pages(&self) -> Vec<&'static str> {
         vec!["General", "Files", "Filegroups", "Options", "Change Tracking", "Permissions", "Extended Properties", "Query Store"]
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, page: usize, _out: &mut Out) {
+    fn ui(&mut self, ui: &mut egui::Ui, page: usize, out: &mut Out) {
         match page {
             0 => props::grid_ui(ui, "db_general", &mut self.general, &mut self.sel),
             1 => {
@@ -521,7 +527,12 @@ impl TaskForm for DbForm {
                 props::grid_ui(ui, "db_options", &mut self.options, &mut self.sel);
             }
             4 => props::grid_ui(ui, "db_ct", &mut self.ct, &mut self.sel),
-            5 => self.perms.ui(ui),
+            5 => {
+                self.perms.ui(ui, &mut out.fetch);
+                if std::mem::take(&mut self.perms.open_parent) {
+                    out.open = Some(crate::tasks::Open::ServerPerms);
+                }
+            }
             6 => self.ext.ui(ui, &self.db, &self.collation),
             _ => props::grid_ui(ui, "db_qs", &mut self.qs, &mut self.sel),
         }
@@ -1085,11 +1096,17 @@ impl ServerForm {
 }
 
 impl TaskForm for ServerForm {
+    fn fetched(&mut self, n: u32, r: Result<Vec<crate::db::Table>, String>, _out: &mut Out) {
+        if n == props::EFFECTIVE {
+            self.perms.fetched(r);
+        }
+    }
+
     fn pages(&self) -> Vec<&'static str> {
         vec!["General", "Memory", "Processors", "Security", "Connections", "Database Settings", "Advanced", "Permissions"]
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, page: usize, _out: &mut Out) {
+    fn ui(&mut self, ui: &mut egui::Ui, page: usize, out: &mut Out) {
         match page {
             0 => props::grid_ui(ui, "srv_general", &mut self.general, &mut self.sel),
             1 => props::form_ui(ui, "srv_memory", &mut self.memory),
@@ -1122,7 +1139,7 @@ impl TaskForm for ServerForm {
             4 => props::form_ui(ui, "srv_conn", &mut self.connections),
             5 => props::form_ui(ui, "srv_dbset", &mut self.db_settings),
             6 => props::grid_ui(ui, "srv_adv", &mut self.advanced, &mut self.sel),
-            _ => self.perms.ui(ui),
+            _ => self.perms.ui(ui, &mut out.fetch),
         }
     }
 

@@ -1,10 +1,10 @@
-//! Login, user, role and object (table, view, procedure, function) properties dialogs, laid out as a page list
+//! Login, user, role and schema properties dialogs, laid out as a page list
 //! on the left, the page on the right, Script / OK / Cancel along the bottom.
 
 use eframe::egui::{self, Color32, Id, RichText};
 
 use crate::app::App;
-use crate::security::{self, AddPerm, Choices, ExtProp, Form, LoginForm, ObjKind, ObjectForm, Perm, PermState, RoleForm, SchemaForm, SecDialog, UserForm};
+use crate::security::{self, AddPerm, Choices, ExtProp, Form, LoginForm, Perm, PermState, RoleForm, SchemaForm, SecDialog, UserForm};
 
 const RED: Color32 = Color32::from_rgb(214, 66, 56);
 const FIELD: f32 = 320.0;
@@ -17,6 +17,8 @@ impl App {
             .server(server)
             .map(|s| (s.session.info.server.trim().to_string(), s.info.as_ref().map(|i| i.login.clone()).unwrap_or_default()))
             .unwrap_or_default();
+        let mut sub_fetch: Option<(u32, String)> = None;
+        let mut open_db = false;
         let Some(d) = &mut self.security else { return };
         let title = d.target.title();
         let (mut close, mut script, mut ok) = (false, false, false);
@@ -78,8 +80,7 @@ impl App {
                                     Form::Login(f) => login_page(ui, f, page, add, mapping_row),
                                     Form::User(f) => user_page(ui, f, page, add),
                                     Form::Role(f) => role_page(ui, f, page, add, new_member),
-                                    Form::Object(f) => object_page(ui, f, page, add),
-                                    Form::Schema(f) => schema_page(ui, f, page),
+                                    Form::Schema(f) => schema_page(ui, f, page, &mut sub_fetch, &mut open_db),
                                 });
                             });
                         }
@@ -96,6 +97,17 @@ impl App {
                     }
                 });
             });
+        let (dialog_id, schema_db) = (d.id, match &d.target {
+            security::Target::Schema { db, .. } => db.clone(),
+            _ => String::new(),
+        });
+        if let Some((_, sql)) = sub_fetch {
+            self.fetch(server, sql, crate::app::Pending::SecuritySub { dialog: dialog_id });
+        }
+        if open_db {
+            self.open_task_at(server, crate::tasks::Task::DbProps { db: schema_db }, "Permissions");
+        }
+        let Some(d) = &mut self.security else { return };
         if !open && !d.applying {
             close = true;
         }
@@ -506,119 +518,6 @@ fn perms_ui(ui: &mut egui::Ui, perms: &mut Vec<Perm>, choices: &Choices, add: &m
 
 // ----- Tables, views, procedures and functions -------------------------------------
 
-fn object_page(ui: &mut egui::Ui, f: &mut ObjectForm, page: usize, add: &mut AddPerm) {
-    // Only tables have the Row Security page.
-    let page = if f.kind != ObjKind::Table && page >= 2 { page + 1 } else { page };
-    match page {
-        0 => {
-            heading(ui, "General");
-            egui::Grid::new("object_general").num_columns(2).striped(true).spacing([16.0, 6.0]).show(ui, |ui| {
-                for (label, value) in &f.general {
-                    ui.label(*label);
-                    ui.label(value);
-                    ui.end_row();
-                }
-            });
-        }
-        1 => object_perms(ui, f, add),
-        2 => {
-            heading(ui, "Row-level security on this table");
-            if f.filters.is_empty() {
-                ui.weak("No row-level security policy filters or blocks rows of this table.");
-                return;
-            }
-            egui::Grid::new("object_filters").num_columns(5).striped(true).spacing([12.0, 4.0]).show(ui, |ui| {
-                for h in ["Policy", "Kind", "Applies to", "Predicate", "On"] {
-                    ui.strong(h);
-                }
-                ui.end_row();
-                for r in &f.filters {
-                    ui.label(&r.policy);
-                    ui.label(&r.kind);
-                    ui.label(if r.operation.is_empty() { "all" } else { r.operation.as_str() });
-                    ui.add(egui::Label::new(RichText::new(&r.predicate).monospace()).wrap());
-                    ui.label(if r.enabled { "Yes" } else { "No" });
-                    ui.end_row();
-                }
-            });
-            ui.add_space(6.0);
-            ui.weak("Policies are changed with CREATE / ALTER SECURITY POLICY in a query window.");
-        }
-        _ => object_props(ui, &mut f.props, f.kind.noun()),
-    }
-}
-
-fn object_perms(ui: &mut egui::Ui, f: &mut ObjectForm, add: &mut AddPerm) {
-    let noun = f.kind.noun().to_lowercase();
-    heading(ui, &format!("Who can use this {noun}"));
-    if f.perms.is_empty() {
-        ui.weak(format!("No one has an explicit permission on this {noun}. Add one below."));
-    } else {
-        egui::Grid::new("object_perms").num_columns(4).striped(true).spacing([12.0, 4.0]).show(ui, |ui| {
-            for h in ["User or role", "Permission", "Granted by", "State"] {
-                ui.strong(h);
-            }
-            ui.end_row();
-            for (i, p) in f.perms.iter_mut().enumerate() {
-                ui.label(&p.grantee);
-                ui.label(&p.perm.permission);
-                ui.label(&p.grantor);
-                let changed = p.perm.state != p.perm.original;
-                let text = if changed { RichText::new(format!("{} •", p.perm.state.label())).strong() } else { RichText::new(p.perm.state.label()) };
-                egui::ComboBox::from_id_salt(("object_perm_state", i)).width(120.0).selected_text(text).show_ui(ui, |ui| {
-                    for s in PermState::ALL {
-                        ui.selectable_value(&mut p.perm.state, s, s.label());
-                    }
-                });
-                ui.end_row();
-            }
-        });
-        ui.weak("• changed. Revoke removes the permission.");
-    }
-    if f.column_perms > 0 {
-        ui.add_space(4.0);
-        ui.weak(format!("{} column-level permission(s) are not listed here.", f.column_perms));
-    }
-    ui.add_space(10.0);
-    heading(ui, "Add a permission");
-    if f.principals.is_empty() || f.builtin.is_empty() {
-        ui.weak("There are no users or roles to give permissions to.");
-        return;
-    }
-    // `target` picks the user or role here; `permission` the permission.
-    if add.target >= f.principals.len() {
-        add.target = 0;
-    }
-    if add.permission >= f.builtin.len() {
-        let usual = f.usual_permission();
-        add.permission = f.builtin.iter().position(|p| p == usual).unwrap_or(0);
-    }
-    if add.state == PermState::None {
-        add.state = PermState::Grant;
-    }
-    ui.horizontal_wrapped(|ui| {
-        egui::ComboBox::from_id_salt("object_add_who").width(200.0).selected_text(&f.principals[add.target]).show_ui(ui, |ui| {
-            for (i, p) in f.principals.iter().enumerate() {
-                ui.selectable_value(&mut add.target, i, p);
-            }
-        });
-        egui::ComboBox::from_id_salt("object_add_perm").width(190.0).selected_text(&f.builtin[add.permission]).show_ui(ui, |ui| {
-            for (i, p) in f.builtin.iter().enumerate() {
-                ui.selectable_value(&mut add.permission, i, p);
-            }
-        });
-        egui::ComboBox::from_id_salt("object_add_state").width(100.0).selected_text(add.state.label()).show_ui(ui, |ui| {
-            for s in [PermState::Grant, PermState::WithGrant, PermState::Deny] {
-                ui.selectable_value(&mut add.state, s, s.label());
-            }
-        });
-        if ui.button("Add").clicked() {
-            let (who, perm) = (f.principals[add.target].clone(), f.builtin[add.permission].clone());
-            f.add_perm(&who, &perm, add.state);
-        }
-    });
-}
-
 fn object_props(ui: &mut egui::Ui, props: &mut Vec<ExtProp>, noun: &str) {
     heading(ui, "Extended properties");
     ui.weak(format!("Name and value pairs stored with the {}, such as a description.", noun.to_lowercase()));
@@ -647,83 +546,26 @@ fn object_props(ui: &mut egui::Ui, props: &mut Vec<ExtProp>, noun: &str) {
     }
 }
 
-fn schema_page(ui: &mut egui::Ui, f: &mut SchemaForm, page: usize) {
-    if page == 0 {
-        heading(ui, "General");
-        egui::Grid::new("schema_general").num_columns(2).spacing([16.0, 8.0]).show(ui, |ui| {
-            ui.label("Schema name:");
-            ui.add_enabled(f.original.is_none(), egui::TextEdit::singleline(&mut f.name).desired_width(FIELD));
-            ui.end_row();
-            ui.label("Schema owner:");
-            combo(ui, "schema_owner", &mut f.owner, &f.principals.clone(), Some(""));
-            ui.end_row();
-        });
-    } else {
-        object_props(ui, &mut f.props, "schema");
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::security::{ObjPerm, Securable};
-
-    fn form(kind: ObjKind) -> ObjectForm {
-        ObjectForm {
-            kind,
-            db: "Shop".into(),
-            schema: "dbo".into(),
-            name: "vOrders".into(),
-            general: vec![("Name", "vOrders".into()), ("Bound to its tables (schema binding)", "No".into())],
-            perms: vec![ObjPerm {
-                grantee: "app_read".into(),
-                grantor: "dbo".into(),
-                perm: Perm { on: Securable::Object { schema: "dbo".into(), name: "vOrders".into() }, permission: "SELECT".into(), original: PermState::Grant, state: PermState::Grant },
-            }],
-            column_perms: 0,
-            principals: vec!["app_read".into(), "public".into()],
-            builtin: vec!["SELECT".into(), "UPDATE".into()],
-            filters: Vec::new(),
-            props: vec![ExtProp { name: "MS_Description".into(), original: Some("x".into()), value: "x".into(), delete: false }],
-        }
-    }
-
-    /// Lays the dialog out like `security_dialog` for many frames and returns the modal's size per frame.
-    fn sizes(kind: ObjKind, page: usize) -> Vec<egui::Vec2> {
-        let ctx = egui::Context::default();
-        let mut f = Form::Object(form(kind));
-        let mut add = AddPerm::default();
-        let mut out = Vec::new();
-        for _ in 0..30 {
-            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1000.0))), ..Default::default() };
-            let mut full = ctx.run_pass(input, |ctx| {
-                let resp = egui::Modal::new(Id::unique("t")).show(ctx, |ui| {
-                    ui.set_width(800.0);
-                    ui.label(RichText::new("Table: dbo.Orders").size(18.0));
-                    if let Form::Object(o) = &mut f {
-                        object_page(ui, o, page, &mut add);
-                    }
-                    ui.add_space(10.0);
-                    crate::dialogs::button_row(ui, |ui| {
-                        let _ = ui.button("Cancel");
-                        let _ = ui.button("OK");
-                    });
-                });
-                out.push(resp.response.rect.size());
+fn schema_page(ui: &mut egui::Ui, f: &mut SchemaForm, page: usize, fetch: &mut Option<(u32, String)>, open_db: &mut bool) {
+    match page {
+        0 => {
+            heading(ui, "General");
+            egui::Grid::new("schema_general").num_columns(2).spacing([16.0, 8.0]).show(ui, |ui| {
+                ui.label("Schema name:");
+                ui.add_enabled(f.original.is_none(), egui::TextEdit::singleline(&mut f.name).desired_width(FIELD));
+                ui.end_row();
+                ui.label("Schema owner:");
+                combo(ui, "schema_owner", &mut f.owner, &f.principals.clone(), Some(""));
+                ui.end_row();
             });
-            full.textures_delta.clear();
         }
-        out
-    }
-
-    #[test]
-    fn object_dialog_size_is_stable() {
-        for kind in [ObjKind::Table, ObjKind::View, ObjKind::Procedure] {
-            for page in 0..4 {
-                let s = sizes(kind, page);
-                assert_eq!(s[1], s[29], "{kind:?} page {page} keeps changing size");
-                assert!(s[29].y < 700.0, "{kind:?} page {page} is {:?}", s[29]);
+        1 => {
+            f.perms.scope = crate::props::Scope::Schema(f.name.trim().to_string());
+            f.perms.ui(ui, fetch);
+            if std::mem::take(&mut f.perms.open_parent) {
+                *open_db = true;
             }
         }
+        _ => object_props(ui, &mut f.props, "schema"),
     }
 }

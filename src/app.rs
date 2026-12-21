@@ -362,6 +362,8 @@ pub(crate) enum Pending {
     Renamed { server: u64, folders: Vec<Kind> },
     SecurityLoad { dialog: u64 },
     SecurityApply { dialog: u64 },
+    /// The Effective tab of a Security dialog's Permissions page.
+    SecuritySub { dialog: u64 },
     /// Edit Top 200 Rows: a load (None) or a row written (row, deleted).
     Editor { id: u64, save: Option<(usize, bool)> },
     Activity { id: u64 },
@@ -551,6 +553,11 @@ pub struct App {
     /// Screenshot automation: text to type one character a frame, after the given time.
     #[cfg(feature = "test-hooks")]
     pub(crate) test_type: Option<(Instant, std::collections::VecDeque<char>)>,
+    /// Screenshot automation: (when, where) clicks.
+    #[cfg(feature = "test-hooks")]
+    pub(crate) test_clicks: Vec<(Instant, egui::Pos2)>,
+    #[cfg(feature = "test-hooks")]
+    pub(crate) test_click_step: u8,
     /// Open SSMS-style dialogs (properties, tasks, wizards).
     pub(crate) dialogs: Vec<crate::tasks::Dialog>,
     pub(crate) editors: Vec<crate::editrows::Editor>,
@@ -689,6 +696,10 @@ impl App {
             inject: Vec::new(),
             #[cfg(feature = "test-hooks")]
             test_type: None,
+            #[cfg(feature = "test-hooks")]
+            test_clicks: Vec::new(),
+            #[cfg(feature = "test-hooks")]
+            test_click_step: 0,
             dialogs: Vec::new(),
             editors: Vec::new(),
             monitors: Vec::new(),
@@ -738,6 +749,15 @@ impl App {
     /// Screenshot automation: `SQLCRAFT_TEST_OPEN` opens a dialog once connected.
     #[cfg(feature = "test-hooks")]
     fn test_open(&mut self, ctx: &egui::Context, server: u64) {
+        if let Ok(clicks) = std::env::var("SQLCRAFT_TEST_CLICKS") {
+            let at = Instant::now() + std::time::Duration::from_secs(4);
+            self.test_clicks = clicks
+                .split_whitespace()
+                .filter_map(|c| c.split_once(',').and_then(|(x, y)| Some(egui::pos2(x.parse().ok()?, y.parse().ok()?))))
+                .enumerate()
+                .map(|(i, p)| (at + std::time::Duration::from_millis(1500 * i as u64), p))
+                .collect();
+        }
         if let Ok(text) = std::env::var("SQLCRAFT_TEST_TYPE") {
             self.test_type = Some((Instant::now() + std::time::Duration::from_secs(3), text.chars().collect()));
         }
@@ -762,10 +782,26 @@ impl App {
             "script" => Action::Script { server, obj: obj(ObjType::Table), kind: ScriptKind::Create, dest: Dest::Window },
             "exec" => Action::ExecuteProcedure { server, obj: obj(ObjType::Procedure) },
             "login" => Action::Security { server, target: Target::Login(Some(arg.into())) },
+            "tblprops" => Action::ObjectProperties { server, obj: obj(ObjType::Table) },
+            "viewprops" => Action::ObjectProperties { server, obj: obj(ObjType::View) },
+            "procprops" => Action::ObjectProperties { server, obj: obj(ObjType::Procedure) },
+            "schema" => {
+                let (db, name) = arg.split_once('.').unwrap_or((arg, "dbo"));
+                Action::Security { server, target: Target::Schema { db: db.into(), name: Some(name.into()) } }
+            }
             "query" | "run" => Action::OpenScript { server, db: Some("AdventureWorks2022".into()), sql: arg.replace("\\n", "\n"), run: what == "run" },
             _ => return,
         };
         self.apply(ctx, action);
+        // `SQLCRAFT_TEST_PAGE` picks the page the dialog opens at.
+        if let Ok(page) = std::env::var("SQLCRAFT_TEST_PAGE") {
+            if let Some(d) = self.dialogs.last_mut() {
+                d.start_page = Some(page.clone());
+            }
+            if let Some(d) = self.security.as_mut() {
+                d.page = page.parse().unwrap_or(0);
+            }
+        }
     }
 
     pub(crate) fn id(&mut self) -> u64 {
@@ -1879,6 +1915,13 @@ impl App {
                     Err(e) => d.error = Some(e),
                 }
             }
+            Pending::SecuritySub { dialog } => {
+                if let Some(d) = self.security.as_mut().filter(|d| d.id == dialog)
+                    && let Some(security::Form::Schema(f)) = d.form.as_mut()
+                {
+                    f.perms.fetched(result);
+                }
+            }
             Pending::SecurityApply { dialog } => {
                 let Some(d) = self.security.as_mut().filter(|d| d.id == dialog) else { return };
                 d.applying = false;
@@ -2009,7 +2052,7 @@ impl App {
                         ObjType::Procedure => security::ObjKind::Procedure,
                         ObjType::Function => security::ObjKind::Function,
                     };
-                    self.apply(ctx, Action::Security { server, target: Target::Object { db, schema, name, kind } });
+                    self.open_task(server, crate::tasks::Task::ObjProps { db, schema, name, kind });
                 }
             }
             Action::Disconnect { server } => {
@@ -2221,7 +2264,6 @@ impl App {
             Target::User { db, .. } => vec![Kind::UsersFolder { db: db.clone() }],
             Target::DbRole { db, .. } => vec![Kind::DbRolesFolder { db: db.clone() }],
             Target::Schema { db, .. } => vec![Kind::SchemasFolder { db: db.clone() }],
-            Target::Object { .. } => Vec::new(),
         };
         let mut ids = Vec::new();
         if let Some(s) = self.server(server) {
@@ -2314,6 +2356,35 @@ impl eframe::App for App {
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         self.save_state(storage);
+    }
+
+    /// Screenshot automation: `SQLCRAFT_TEST_CLICKS` clicks arrive as real pointer input.
+    #[cfg(feature = "test-hooks")]
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        if let Some(&(at, pos)) = self.test_clicks.first() {
+            // Move, press and release on three separate frames, as a mouse would.
+            let since = std::time::Instant::now().saturating_duration_since(at).as_millis();
+            let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+            if std::time::Instant::now() >= at {
+                match self.test_click_step {
+                    0 => {
+                        raw.events.push(egui::Event::PointerMoved(pos));
+                        self.test_click_step = 1;
+                    }
+                    1 if since > 200 => {
+                        raw.events.push(button(true));
+                        self.test_click_step = 2;
+                    }
+                    2 if since > 300 => {
+                        raw.events.push(button(false));
+                        self.test_click_step = 0;
+                        self.test_clicks.remove(0);
+                    }
+                    _ => {}
+                }
+            }
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        }
     }
 }
 
