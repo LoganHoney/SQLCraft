@@ -192,6 +192,11 @@ pub(crate) struct QueryTab {
     pub find: Option<FindBar>,
     /// Where "Results to File" writes once the run finishes.
     pub file_target: Option<PathBuf>,
+    /// Query Options for this window, and what the connection last got.
+    pub opts: SetOptions,
+    pub opts_sent: Option<SetOptions>,
+    /// Where the caret is on screen, for the IntelliSense list.
+    pub caret: Option<egui::Pos2>,
 }
 
 impl QueryTab {
@@ -245,20 +250,87 @@ struct SavedTab {
     saved_sql: String,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum ScriptKind {
+    /// `SELECT TOP (n)`; 0 means the "SELECT To" script, which has no TOP.
     SelectTop(u32),
     Create,
+    Alter,
+    Drop,
+    DropAndCreate,
+    CreateOrAlter,
     Insert,
     Update,
     Delete,
-    Drop(&'static str),
-    DropAndCreate(&'static str),
-    Modify,
-    Alter,
-    CreateOrAlter,
-    Definition,
     Execute,
+    /// "Modify": ALTER in a new query window.
+    Modify,
+}
+
+/// What a "Script ... as" command is for.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum ScriptObj {
+    Database { db: String },
+    Object { db: String, schema: String, name: String, what: ObjType },
+    Login { name: String },
+    ServerRole { name: String },
+    User { db: String, name: String },
+    DbRole { db: String, name: String },
+    Schema { db: String, name: String },
+    Index { db: String, schema: String, table: String, name: String },
+    Job { name: String },
+    None,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ObjType {
+    Table,
+    View,
+    Procedure,
+    Function,
+}
+
+impl ObjType {
+    pub fn word(self) -> &'static str {
+        match self {
+            ObjType::Table => "TABLE",
+            ObjType::View => "VIEW",
+            ObjType::Procedure => "PROCEDURE",
+            ObjType::Function => "FUNCTION",
+        }
+    }
+}
+
+impl ScriptObj {
+    pub fn from_kind(k: &Kind) -> Self {
+        let obj = |db: &str, schema: &str, name: &str, what| ScriptObj::Object { db: db.into(), schema: schema.into(), name: name.into(), what };
+        match k {
+            Kind::Database { db } => ScriptObj::Database { db: db.clone() },
+            Kind::Table { db, schema, name } => obj(db, schema, name, ObjType::Table),
+            Kind::View { db, schema, name } => obj(db, schema, name, ObjType::View),
+            Kind::Procedure { db, schema, name } => obj(db, schema, name, ObjType::Procedure),
+            Kind::Function { db, schema, name, .. } => obj(db, schema, name, ObjType::Function),
+            Kind::Login { name, .. } => ScriptObj::Login { name: name.clone() },
+            Kind::ServerRole { name, .. } => ScriptObj::ServerRole { name: name.clone() },
+            Kind::User { db, name } => ScriptObj::User { db: db.clone(), name: name.clone() },
+            Kind::DbRole { db, name, .. } => ScriptObj::DbRole { db: db.clone(), name: name.clone() },
+            Kind::Schema { db, name } => ScriptObj::Schema { db: db.clone(), name: name.clone() },
+            Kind::Index { db, schema, table, name } => {
+                ScriptObj::Index { db: db.clone(), schema: schema.clone(), table: table.clone(), name: name.clone() }
+            }
+            Kind::Job { name, .. } => ScriptObj::Job { name: name.clone() },
+            _ => ScriptObj::None,
+        }
+    }
+
+    /// The database the script runs in (master for server-level objects).
+    pub fn db(&self) -> String {
+        match self {
+            ScriptObj::Object { db, .. } | ScriptObj::User { db, .. } | ScriptObj::DbRole { db, .. } | ScriptObj::Schema { db, .. } | ScriptObj::Index { db, .. } => db.clone(),
+            ScriptObj::Job { .. } => "msdb".into(),
+            _ => "master".into(),
+        }
+    }
 }
 
 /// Where "Script ... as" sends its script, as in SSMS.
@@ -278,31 +350,59 @@ pub(crate) struct Rename {
 }
 
 /// Why an Object Explorer fetch was sent.
-enum Pending {
+pub(crate) enum Pending {
     Children { server: u64, node: u64 },
     Databases { server: u64 },
-    Script { server: u64, db: String, schema: String, name: String, kind: ScriptKind, run: bool, dest: Dest },
+    Script { server: u64, obj: ScriptObj, kind: ScriptKind, dest: Dest },
     Properties { server: u64, node: u64 },
-    Renamed { server: u64, folder: Kind },
+    /// A dialog in `self.dialogs` waiting for its data or its OK.
+    Dialog { id: u64, step: crate::tasks::Step },
+    /// A statement from a menu (Take Offline, Rebuild...): refresh `node` after.
+    Ran { server: u64, node: Option<u64>, done: String },
+    Renamed { server: u64, folders: Vec<Kind> },
     SecurityLoad { dialog: u64 },
     SecurityApply { dialog: u64 },
+    /// Edit Top 200 Rows: a load (None) or a row written (row, deleted).
+    Editor { id: u64, save: Option<(usize, bool)> },
+    Activity { id: u64 },
+    /// IntelliSense names of a database.
+    Names { server: u64, db: String },
 }
 
 pub(crate) enum Action {
     Expand { server: u64, node: u64 },
     Refresh { server: u64, node: u64 },
     NewQuery { server: u64, db: Option<String> },
-    Script { server: u64, db: String, schema: String, name: String, kind: ScriptKind, run: bool, dest: Dest },
+    Connect,
+    Script { server: u64, obj: ScriptObj, kind: ScriptKind, dest: Dest },
+    SelectTop { server: u64, obj: ScriptObj },
+    EditTop { server: u64, obj: ScriptObj },
+    Dependencies { server: u64, obj: ScriptObj },
+    ExecuteProcedure { server: u64, obj: ScriptObj },
+    ObjectProperties { server: u64, obj: ScriptObj },
     Disconnect { server: u64 },
     StartRename { server: u64, node: u64 },
     Rename { server: u64, node: u64, to: String },
-    ShowProperties,
+    Delete { server: u64, node: u64 },
     CollapseAll,
     OpenTemplate(usize),
-    /// Open a Login, User or Role dialog.
+    /// Open a Login, User, Role or Schema dialog.
     Security { server: u64, target: Target },
     /// Open a ready-made script in a new query window.
     OpenScript { server: u64, db: Option<String>, sql: String, run: bool },
+    ActivityMonitor { server: u64 },
+    ServerProperties { server: u64 },
+    DatabaseProperties { server: u64, db: String },
+    NewDatabase { server: u64 },
+    Attach { server: u64 },
+    Detach { server: u64, db: String },
+    SetState { server: u64, db: String, online: bool },
+    Shrink { server: u64, db: String, files: bool },
+    Backup { server: u64, db: String },
+    Restore { server: u64, db: Option<String> },
+    GenerateScripts { server: u64, db: String },
+    IndexOp { server: u64, obj: ScriptObj, op: &'static str },
+    JobOp { server: u64, name: String, op: &'static str },
 }
 
 /// Results of background work that is not tied to one connection.
@@ -343,11 +443,14 @@ pub(crate) enum Pane {
     TemplateBrowser,
     Start,
     Query(u64),
+    Activity(u64),
+    EditRows(u64),
 }
 
 pub(crate) struct Properties {
     pub node: Option<(u64, u64)>,
     pub title: String,
+    pub category: String,
     pub loading: bool,
     pub rows: Vec<(String, String)>,
 }
@@ -356,7 +459,20 @@ pub(crate) struct Properties {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) enum Cmd {
     ConnectObjectExplorer,
+    DisconnectObjectExplorer,
+    DisconnectAllQueries,
     NewQuery,
+    NewEngineQuery,
+    Undo,
+    Redo,
+    Cut,
+    Copy,
+    SelectAll,
+    Complete,
+    RefreshIntelliSense,
+    ToggleIntelliSense,
+    QueryOptions,
+    ActivityMonitor,
     OpenFile,
     Save,
     SaveAs,
@@ -428,6 +544,107 @@ pub struct App {
     /// Ctrl+K was pressed; waiting for the second key of the chord.
     pub(crate) chord: Option<Instant>,
     pub(crate) fullscreen: bool,
+    /// Object Explorer had the last click, so its selection shows in the focus colour.
+    pub(crate) tree_focused: bool,
+    /// Key events to replay next frame (menu Undo, Copy...).
+    pub(crate) inject: Vec<egui::Event>,
+    /// Screenshot automation: text to type one character a frame, after the given time.
+    #[cfg(feature = "test-hooks")]
+    pub(crate) test_type: Option<(Instant, std::collections::VecDeque<char>)>,
+    /// Open SSMS-style dialogs (properties, tasks, wizards).
+    pub(crate) dialogs: Vec<crate::tasks::Dialog>,
+    pub(crate) editors: Vec<crate::editrows::Editor>,
+    pub(crate) monitors: Vec<crate::activity::Monitor>,
+    pub(crate) completion: Option<crate::intellisense::Popup>,
+    pub(crate) query_options: Option<crate::app::QueryOptionsDialog>,
+    /// IntelliSense names per (server, database).
+    pub(crate) names: HashMap<(u64, String), crate::intellisense::Names>,
+}
+
+/// Query > Query Options: SET options sent before each run in one query window.
+pub(crate) struct QueryOptionsDialog {
+    pub tab: u64,
+    pub page: usize,
+    pub opts: crate::app::SetOptions,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct SetOptions {
+    pub rowcount: u32,
+    pub textsize: u32,
+    pub execution_timeout: u32,
+    pub nocount: bool,
+    pub noexec: bool,
+    pub arithabort: bool,
+    pub statistics_time: bool,
+    pub statistics_io: bool,
+    pub xact_abort: bool,
+    pub ansi_nulls: bool,
+    pub quoted_identifier: bool,
+    pub ansi_padding: bool,
+    pub ansi_warnings: bool,
+    pub implicit_transactions: bool,
+    pub cursor_close_on_commit: bool,
+    pub concat_null_yields_null: bool,
+    pub isolation: &'static str,
+    pub deadlock_priority: &'static str,
+    pub lock_timeout: i32,
+}
+
+impl Default for SetOptions {
+    fn default() -> Self {
+        Self {
+            rowcount: 0,
+            textsize: 2_147_483_647,
+            execution_timeout: 0,
+            nocount: false,
+            noexec: false,
+            arithabort: true,
+            statistics_time: false,
+            statistics_io: false,
+            xact_abort: false,
+            ansi_nulls: true,
+            quoted_identifier: true,
+            ansi_padding: true,
+            ansi_warnings: true,
+            implicit_transactions: false,
+            cursor_close_on_commit: false,
+            concat_null_yields_null: true,
+            isolation: "READ COMMITTED",
+            deadlock_priority: "Normal",
+            lock_timeout: -1,
+        }
+    }
+}
+
+impl SetOptions {
+    /// The SET batch that brings a connection to these options.
+    pub fn batch(&self) -> String {
+        let on = |b: bool| if b { "ON" } else { "OFF" };
+        format!(
+            "SET ROWCOUNT {}\nSET TEXTSIZE {}\nSET NOCOUNT {}\nSET NOEXEC {}\nSET ARITHABORT {}\nSET STATISTICS TIME {}\nSET STATISTICS IO {}\n\
+             SET XACT_ABORT {}\nSET ANSI_NULLS {}\nSET QUOTED_IDENTIFIER {}\nSET ANSI_PADDING {}\nSET ANSI_WARNINGS {}\nSET IMPLICIT_TRANSACTIONS {}\n\
+             SET CURSOR_CLOSE_ON_COMMIT {}\nSET CONCAT_NULL_YIELDS_NULL {}\nSET TRANSACTION ISOLATION LEVEL {}\nSET DEADLOCK_PRIORITY {}\nSET LOCK_TIMEOUT {}",
+            self.rowcount,
+            self.textsize,
+            on(self.nocount),
+            on(self.noexec),
+            on(self.arithabort),
+            on(self.statistics_time),
+            on(self.statistics_io),
+            on(self.xact_abort),
+            on(self.ansi_nulls),
+            on(self.quoted_identifier),
+            on(self.ansi_padding),
+            on(self.ansi_warnings),
+            on(self.implicit_transactions),
+            on(self.cursor_close_on_commit),
+            on(self.concat_null_yields_null),
+            self.isolation,
+            self.deadlock_priority.to_uppercase(),
+            self.lock_timeout
+        )
+    }
 }
 
 pub(crate) fn default_dock() -> DockState<Pane> {
@@ -467,7 +684,17 @@ impl App {
             show_options: false,
             goto: None,
             template_params: None,
-            props: Properties { node: None, title: String::new(), loading: false, rows: Vec::new() },
+            props: Properties { node: None, title: String::new(), category: String::new(), loading: false, rows: Vec::new() },
+            tree_focused: false,
+            inject: Vec::new(),
+            #[cfg(feature = "test-hooks")]
+            test_type: None,
+            dialogs: Vec::new(),
+            editors: Vec::new(),
+            monitors: Vec::new(),
+            completion: None,
+            query_options: None,
+            names: HashMap::new(),
             security: None,
             renaming: None,
             output: Vec::new(),
@@ -492,7 +719,53 @@ impl App {
         }
         app.log("SQLCraft started.");
         app.open_connect_dialog(false, None);
+        #[cfg(feature = "test-hooks")]
+        if let Ok(spec) = std::env::var("SQLCRAFT_TEST_CONNECT") {
+            let mut it = spec.splitn(3, '|');
+            let info = ConnectionInfo {
+                server: it.next().unwrap_or_default().into(),
+                user: it.next().unwrap_or_default().into(),
+                password: it.next().unwrap_or_default().into(),
+                trust_cert: true,
+                ..Default::default()
+            };
+            app.connect = None;
+            app.connect_server(&cc.egui_ctx, info);
+        }
         Ok(app)
+    }
+
+    /// Screenshot automation: `SQLCRAFT_TEST_OPEN` opens a dialog once connected.
+    #[cfg(feature = "test-hooks")]
+    fn test_open(&mut self, ctx: &egui::Context, server: u64) {
+        if let Ok(text) = std::env::var("SQLCRAFT_TEST_TYPE") {
+            self.test_type = Some((Instant::now() + std::time::Duration::from_secs(3), text.chars().collect()));
+        }
+        let Ok(spec) = std::env::var("SQLCRAFT_TEST_OPEN") else { return };
+        let (what, arg) = spec.split_once(':').unwrap_or((spec.as_str(), ""));
+        let obj = |kind: ObjType| {
+            let mut p = arg.splitn(3, '.');
+            ScriptObj::Object { db: p.next().unwrap_or_default().into(), schema: p.next().unwrap_or_default().into(), name: p.next().unwrap_or_default().into(), what: kind }
+        };
+        let action = match what {
+            "dbprops" => Action::DatabaseProperties { server, db: arg.into() },
+            "srvprops" => Action::ServerProperties { server },
+            "newdb" => Action::NewDatabase { server },
+            "backup" => Action::Backup { server, db: arg.into() },
+            "restore" => Action::Restore { server, db: Some(arg.into()) },
+            "shrink" => Action::Shrink { server, db: arg.into(), files: false },
+            "detach" => Action::Detach { server, db: arg.into() },
+            "gen" => Action::GenerateScripts { server, db: arg.into() },
+            "activity" => Action::ActivityMonitor { server },
+            "edit" => Action::EditTop { server, obj: obj(ObjType::Table) },
+            "select" => Action::SelectTop { server, obj: obj(ObjType::Table) },
+            "script" => Action::Script { server, obj: obj(ObjType::Table), kind: ScriptKind::Create, dest: Dest::Window },
+            "exec" => Action::ExecuteProcedure { server, obj: obj(ObjType::Procedure) },
+            "login" => Action::Security { server, target: Target::Login(Some(arg.into())) },
+            "query" | "run" => Action::OpenScript { server, db: Some("AdventureWorks2022".into()), sql: arg.replace("\\n", "\n"), run: what == "run" },
+            _ => return,
+        };
+        self.apply(ctx, action);
     }
 
     pub(crate) fn id(&mut self) -> u64 {
@@ -581,7 +854,17 @@ impl App {
             Pane::Output => {
                 tree.split_below(NodeIndex::root(), 0.75, vec![pane]);
             }
-            Pane::Start | Pane::Query(_) => self.place_document(pane),
+            Pane::Start | Pane::Query(_) | Pane::Activity(_) | Pane::EditRows(_) => self.place_document(pane),
+        }
+    }
+
+    /// Opens a document window (or brings it forward).
+    pub(crate) fn show_document(&mut self, pane: Pane) {
+        if let Some(path) = self.dock.find_tab(&pane) {
+            let _ = self.dock.set_active_tab(path);
+            self.dock.set_focused_node_and_surface(path.node_path());
+        } else {
+            self.place_document(pane);
         }
     }
 
@@ -590,7 +873,7 @@ impl App {
         let anchor = self
             .current
             .and_then(|id| self.dock.find_tab(&Pane::Query(id)))
-            .or_else(|| self.dock.find_tab_from(|p| matches!(p, Pane::Query(_))))
+            .or_else(|| self.dock.find_tab_from(|p| matches!(p, Pane::Query(_) | Pane::Activity(_) | Pane::EditRows(_))))
             .or_else(|| self.dock.find_tab(&Pane::Start));
         match anchor {
             Some(path) => {
@@ -619,7 +902,7 @@ impl App {
 
     /// Keeps the Start page in the document well when no queries are open.
     pub(crate) fn tidy_dock(&mut self) {
-        let has_doc = self.dock.find_tab_from(|p| matches!(p, Pane::Query(_) | Pane::Start)).is_some();
+        let has_doc = self.dock.find_tab_from(|p| matches!(p, Pane::Query(_) | Pane::Start | Pane::Activity(_) | Pane::EditRows(_))).is_some();
         if !has_doc {
             self.place_document(Pane::Start);
         }
@@ -629,6 +912,9 @@ impl App {
         for id in gone {
             self.drop_tab(id);
         }
+        let docs: Vec<Pane> = self.dock.iter_all_tabs().map(|(_, p)| p.clone()).collect();
+        self.editors.retain(|e| docs.contains(&Pane::EditRows(e.id)));
+        self.monitors.retain(|m| docs.contains(&Pane::Activity(m.id)));
         // Follow focus to pick the current query window.
         if let Some((_, Pane::Query(id))) = self.dock.find_active_focused() {
             self.current = Some(*id);
@@ -700,7 +986,7 @@ impl App {
         }
     }
 
-    fn fetch(&mut self, server: u64, sql: String, why: Pending) {
+    pub(crate) fn fetch(&mut self, server: u64, sql: String, why: Pending) {
         let tag = self.id();
         if let Some(s) = self.server(server) {
             s.session.send(Request::Fetch { tag, sql });
@@ -713,7 +999,7 @@ impl App {
         self.query_counter += 1;
         let mut tab = QueryTab {
             id,
-            title: format!("Query{}.sql", self.query_counter),
+            title: format!("SQLQuery{}.sql", self.query_counter),
             path: None,
             sql: String::new(),
             saved_sql: String::new(),
@@ -739,6 +1025,9 @@ impl App {
             focus_editor: true,
             find: None,
             file_target: None,
+            opts: SetOptions::default(),
+            opts_sent: None,
+            caret: None,
         };
         if let Some(s) = server.and_then(|s| self.server(s)) {
             tab.server = Some(s.id);
@@ -810,13 +1099,18 @@ impl App {
         tab.outcome = None;
         tab.elapsed = None;
         if batches.is_empty() {
-            tab.messages.push(Message { text: "Done.".into(), is_error: false });
+            tab.messages.push(Message { text: "Commands completed successfully.".into(), is_error: false });
             tab.order.push(Item::Message(0));
             tab.outcome = Some(Outcome::Success);
             return;
         }
         tab.running = true;
         tab.started = Some(Instant::now());
+        let mut batches = batches;
+        if tab.opts_sent.as_ref() != Some(&tab.opts) && (tab.opts != SetOptions::default() || tab.opts_sent.is_some()) {
+            batches.insert(0, Batch { sql: tab.opts.batch(), start_line: 1, repeat: 1 });
+            tab.opts_sent = Some(tab.opts.clone());
+        }
         if let Some(s) = &tab.session {
             s.send(Request::Run { batches, max_rows });
         }
@@ -1102,6 +1396,59 @@ impl App {
         let cur = self.current;
         match cmd {
             Cmd::ConnectObjectExplorer => self.open_connect_dialog(false, None),
+            Cmd::DisconnectObjectExplorer => {
+                if let Some(server) = self.current_server() {
+                    self.apply(ctx, Action::Disconnect { server });
+                }
+            }
+            Cmd::DisconnectAllQueries => {
+                for t in &mut self.tabs {
+                    if !t.running {
+                        t.session = None;
+                        t.server_info = None;
+                        t.opts_sent = None;
+                    }
+                }
+            }
+            Cmd::NewEngineQuery => self.open_connect_dialog(true, None),
+            Cmd::Undo | Cmd::Redo | Cmd::Cut | Cmd::Copy | Cmd::SelectAll => {
+                if let Some(t) = cur.and_then(|id| self.tab_mut(id)) {
+                    t.focus_editor = true;
+                }
+                let key = |key: egui::Key, modifiers: egui::Modifiers| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
+                self.inject.push(match cmd {
+                    Cmd::Undo => key(egui::Key::Z, egui::Modifiers::COMMAND),
+                    Cmd::Redo => key(egui::Key::Y, egui::Modifiers::COMMAND),
+                    Cmd::Cut => egui::Event::Cut,
+                    Cmd::Copy => egui::Event::Copy,
+                    _ => key(egui::Key::A, egui::Modifiers::COMMAND),
+                });
+            }
+            Cmd::Complete => {
+                if let Some(id) = cur {
+                    self.open_completion(id, true);
+                }
+            }
+            Cmd::RefreshIntelliSense => {
+                self.intellisense_cache_clear();
+                self.notify("IntelliSense local cache refreshed.", false);
+            }
+            Cmd::ToggleIntelliSense => {
+                self.settings.intellisense = !self.settings.intellisense;
+                self.settings.save();
+            }
+            Cmd::QueryOptions => {
+                if let Some(t) = cur.and_then(|id| self.tab(id)) {
+                    self.query_options = Some(QueryOptionsDialog { tab: t.id, page: 0, opts: t.opts.clone() });
+                }
+            }
+            Cmd::ActivityMonitor => {
+                if let Some(server) = self.current_server() {
+                    self.apply(ctx, Action::ActivityMonitor { server });
+                } else {
+                    self.notify("Connect Object Explorer to a server first.", true);
+                }
+            }
             Cmd::NewQuery => {
                 if self.servers.is_empty() {
                     self.open_connect_dialog(true, None);
@@ -1184,6 +1531,7 @@ impl App {
                 if let Some(t) = cur.and_then(|id| self.tab_mut(id)) {
                     t.session = None;
                     t.server_info = None;
+                    t.opts_sent = None;
                 }
             }
             Cmd::ResultsToGrid | Cmd::ResultsToText | Cmd::ResultsToFile => {
@@ -1205,7 +1553,7 @@ impl App {
                 if let Some(t) = cur.and_then(|id| self.tab(id)) {
                     let params = crate::templates::params(&t.sql);
                     if params.is_empty() {
-                        self.notify("There are no template parameters in this query.", false);
+                        self.notify("There are no template parameters in the current query.", false);
                     } else {
                         self.template_params = Some((t.id, params));
                     }
@@ -1325,7 +1673,10 @@ impl App {
                 let root = s.root.id;
                 CollapsingState::load_with_default_open(ctx, node_ui_id(id, root), true).store(ctx);
             }
+            #[cfg(feature = "test-hooks")]
+            self.test_open(ctx, id);
         }
+        // Reconnected query windows start from server defaults again.
         // Drop servers that never connected, after showing why.
         let failed: Vec<(u64, String)> = self
             .servers
@@ -1397,15 +1748,16 @@ impl App {
                         } else {
                             Outcome::Success
                         });
-                        if tab.messages.is_empty() && tab.results.is_empty() {
-                            tab.messages.push(Message { text: "Done.".into(), is_error: false });
+                        // SSMS writes this whenever the batch produced no messages of its own.
+                        if tab.messages.is_empty() && !errors && !cancelled {
+                            tab.messages.push(Message { text: "Commands completed successfully.".into(), is_error: false });
                             tab.order.push(Item::Message(tab.messages.len() - 1));
                         }
                         // 7 fractional digits, like datetime2(7); chrono only formats %.3f/%.6f/%.9f (%.7f panics)
                         let now = chrono::Local::now();
                         tab.messages.push(Message {
                             text: format!(
-                                "\nFinished at {}.{:07}{}",
+                                "\nCompletion time: {}.{:07}{}",
                                 now.format("%Y-%m-%dT%H:%M:%S"),
                                 now.timestamp_subsec_nanos() % 1_000_000_000 / 100,
                                 now.format("%:z")
@@ -1458,6 +1810,16 @@ impl App {
         let Some(s) = self.servers.iter_mut().find(|s| s.id == server) else { return };
         let Some(n) = s.root.find_mut(node) else { return };
         self.props.title = n.label.clone();
+        self.props.category = match &n.kind {
+            Kind::Server => "Server",
+            Kind::Database { .. } => "Database",
+            Kind::Table { .. } => "Table",
+            Kind::View { .. } => "View",
+            Kind::Procedure { .. } => "Stored Procedure",
+            Kind::Function { .. } => "User-Defined Function",
+            _ => "General",
+        }
+        .to_string();
         if let Some(sql) = explorer::properties_sql(&n.kind) {
             self.props.loading = true;
             self.fetch(server, sql, Pending::Properties { server, node });
@@ -1534,11 +1896,11 @@ impl App {
                     }
                 }
             }
-            Pending::Renamed { server, folder } => match result {
+            Pending::Renamed { server, folders } => match result {
                 Ok(_) => {
                     let mut ids = Vec::new();
                     if let Some(s) = self.server(server) {
-                        find_loaded(&s.root, std::slice::from_ref(&folder), &mut ids);
+                        find_loaded(&s.root, &folders, &mut ids);
                     }
                     for node in ids {
                         self.apply(ctx, Action::Refresh { server, node });
@@ -1546,7 +1908,7 @@ impl App {
                 }
                 Err(e) => self.notify(e, true),
             },
-            Pending::Script { server, db, schema, name, kind, run, dest } => {
+            Pending::Script { server, obj, kind, dest } => {
                 let tables = match result {
                     Ok(t) => t,
                     Err(e) => {
@@ -1554,56 +1916,36 @@ impl App {
                         return;
                     }
                 };
-                let first = tables.first().cloned().unwrap_or_default();
-                let columns = || -> Vec<(String, String)> {
-                    (0..first.rows.len())
-                        .map(|r| {
-                            (
-                                first.get(r, "name").to_string(),
-                                explorer::column_type(first.get(r, "type_name"), first.get(r, "max_length"), first.get(r, "precision"), first.get(r, "scale")),
-                            )
-                        })
-                        .collect()
-                };
-                let sql = match kind {
-                    ScriptKind::SelectTop(n) => {
-                        let names: Vec<String> = columns().into_iter().map(|c| c.0).collect();
-                        explorer::select_top(&db, &schema, &name, &names, n)
+                match crate::scripting::render(&obj, kind, &tables, &crate::scripting::Options::script_as()) {
+                    Ok(sql) => {
+                        let run = matches!(kind, ScriptKind::SelectTop(n) if n > 0);
+                        self.deliver(ctx, server, obj.db(), sql, dest, run);
                     }
-                    ScriptKind::Create => explorer::script_create_table(&db, &schema, &name, &tables),
-                    ScriptKind::Insert => explorer::script_insert(&db, &schema, &name, &columns()),
-                    ScriptKind::Update => explorer::script_update(&db, &schema, &name, &columns()),
-                    ScriptKind::Execute => explorer::script_exec(&db, &schema, &name, &first),
-                    ScriptKind::DropAndCreate("TABLE") => {
-                        let create = explorer::script_create_table(&db, &schema, &name, &tables);
-                        let header = format!("USE {}\nGO\n\n", qi(&db));
-                        format!("{}\n{}", explorer::script_drop(&db, "TABLE", &schema, &name), create.strip_prefix(&header).unwrap_or(&create))
-                    }
-                    ScriptKind::Modify | ScriptKind::Alter | ScriptKind::CreateOrAlter | ScriptKind::Definition | ScriptKind::DropAndCreate(_) => {
-                        let def = first.rows.first().and_then(|r| r[0].clone());
-                        let Some(def) = def else {
-                            self.notify("The definition is encrypted or you lack VIEW DEFINITION permission.", true);
-                            return;
-                        };
-                        let body = match &kind {
-                            ScriptKind::Alter | ScriptKind::Modify => explorer::retitle(&def, "ALTER"),
-                            ScriptKind::CreateOrAlter => explorer::as_alter(&def),
-                            _ => def,
-                        };
-                        let module = explorer::script_module(&db, &schema, &name, body.trim_end());
-                        match kind {
-                            ScriptKind::DropAndCreate(what) => {
-                                let header = format!("USE {}\nGO\n\n", qi(&db));
-                                format!("{}\n{}", explorer::script_drop(&db, what, &schema, &name), module.strip_prefix(&header).unwrap_or(&module))
-                            }
-                            _ => module,
-                        }
-                    }
-                    ScriptKind::Delete => explorer::script_delete(&db, &schema, &name),
-                    ScriptKind::Drop(what) => explorer::script_drop(&db, what, &schema, &name),
-                };
-                self.deliver(ctx, server, db, sql, dest, run);
+                    Err(e) => self.notify(e, true),
+                }
             }
+            Pending::Dialog { id, step } => self.dialog_fetched(ctx, id, step, result),
+            Pending::Editor { id, save } => self.editor_fetched(id, save, result),
+            Pending::Activity { id } => self.activity_fetched(id, result),
+            Pending::Names { server, db } => match result {
+                Ok(t) => {
+                    self.names.insert((server, db), crate::intellisense::parse_names(&t));
+                }
+                Err(_) => {
+                    self.names.remove(&(server, db));
+                }
+            },
+            Pending::Ran { server, node, done } => match result {
+                Ok(_) => {
+                    if !done.is_empty() {
+                        self.notify(done, false);
+                    }
+                    if let Some(node) = node {
+                        self.apply(ctx, Action::Refresh { server, node });
+                    }
+                }
+                Err(e) => self.notify(e, true),
+            },
         }
     }
 
@@ -1648,30 +1990,27 @@ impl App {
             Action::NewQuery { server, db } => {
                 self.new_query(ctx, Some(server), db, "");
             }
-            Action::Script { server, db, schema, name, kind, run, dest } => {
-                let sql = match &kind {
-                    ScriptKind::Delete => Some(explorer::script_delete(&db, &schema, &name)),
-                    ScriptKind::Drop(what) => Some(explorer::script_drop(&db, what, &schema, &name)),
-                    _ => None,
-                };
-                if let Some(sql) = sql {
-                    self.deliver(ctx, server, db, sql, dest, false);
-                    return;
+            Action::Connect => self.open_connect_dialog(false, None),
+            Action::Script { server, obj, kind, dest } => self.script(ctx, server, obj, kind, dest),
+            Action::SelectTop { server, obj } => self.script(ctx, server, obj, ScriptKind::SelectTop(self.settings.select_top), Dest::Window),
+            Action::EditTop { server, obj } => self.open_editor(ctx, server, obj),
+            Action::Dependencies { server, obj } => {
+                if let ScriptObj::Object { db, schema, name, .. } = &obj {
+                    let sql = explorer::dependencies_sql(db, schema, name);
+                    self.apply(ctx, Action::OpenScript { server, db: Some(db.clone()), sql, run: true });
                 }
-                let fetch_sql = match &kind {
-                    ScriptKind::Create | ScriptKind::DropAndCreate("TABLE") => explorer::table_definition_sql(&db, &schema, &name),
-                    ScriptKind::Modify | ScriptKind::Alter | ScriptKind::CreateOrAlter | ScriptKind::Definition | ScriptKind::DropAndCreate(_) => {
-                        explorer::definition_sql(&db, &schema, &name)
-                    }
-                    ScriptKind::Execute => explorer::exec_sql(&db, &schema, &name),
-                    _ => format!(
-                        "SELECT c.name, t.name AS type_name, c.max_length, c.precision, c.scale FROM {d}.sys.columns c \
-                         JOIN {d}.sys.types t ON t.user_type_id = c.user_type_id WHERE c.object_id = OBJECT_ID({o}) ORDER BY c.column_id",
-                        d = qi(&db),
-                        o = lit(&format!("{}.{}.{}", qi(&db), qi(&schema), qi(&name)))
-                    ),
-                };
-                self.fetch(server, fetch_sql, Pending::Script { server, db, schema, name, kind, run, dest });
+            }
+            Action::ExecuteProcedure { server, obj } => self.open_task(server, crate::tasks::Task::ExecProc(obj)),
+            Action::ObjectProperties { server, obj } => {
+                if let ScriptObj::Object { db, schema, name, what } = obj {
+                    let kind = match what {
+                        ObjType::Table => security::ObjKind::Table,
+                        ObjType::View => security::ObjKind::View,
+                        ObjType::Procedure => security::ObjKind::Procedure,
+                        ObjType::Function => security::ObjKind::Function,
+                    };
+                    self.apply(ctx, Action::Security { server, target: Target::Object { db, schema, name, kind } });
+                }
             }
             Action::Disconnect { server } => {
                 if let Some(s) = self.server(server) {
@@ -1699,10 +2038,10 @@ impl App {
                     self.execute(ctx, tab);
                 }
             }
-            Action::ShowProperties => self.show_pane(Pane::Properties),
             Action::StartRename { server, node } => {
                 let text = self.server_mut(server).and_then(|s| s.root.find_mut(node)).and_then(|n| match &n.kind {
                     Kind::Table { name, .. } | Kind::View { name, .. } | Kind::Procedure { name, .. } | Kind::Function { name, .. } => Some(name.clone()),
+                    Kind::Database { db } => Some(db.clone()),
                     _ => None,
                 });
                 if let Some(text) = text {
@@ -1712,25 +2051,36 @@ impl App {
             }
             Action::Rename { server, node, to } => {
                 let kind = self.server_mut(server).and_then(|s| s.root.find_mut(node)).map(|n| n.kind.clone());
-                let (db, schema, name, folder) = match kind {
-                    Some(Kind::Table { db, schema, name }) => (db.clone(), schema, name, Kind::TablesFolder { db }),
-                    Some(Kind::View { db, schema, name }) => (db.clone(), schema, name, Kind::ViewsFolder { db }),
-                    Some(Kind::Procedure { db, schema, name }) => (db.clone(), schema, name, Kind::ProceduresFolder { db }),
-                    Some(Kind::Function { db, schema, name, .. }) => (db.clone(), schema, name, Kind::FunctionsFolder { db }),
-                    _ => return,
-                };
                 let to = to.trim().to_string();
-                if to.is_empty() || to == name {
+                if to.is_empty() {
                     return;
                 }
-                let sql = format!(
-                    "EXEC {}.sys.sp_rename @objname = {}, @newname = {}",
-                    qi(&db),
-                    lit(&format!("{}.{}", qi(&schema), qi(&name))),
-                    lit(&to)
-                );
-                self.fetch(server, sql, Pending::Renamed { server, folder });
+                let (sql, folders) = match kind {
+                    Some(Kind::Database { db }) if db != to => (
+                        format!("ALTER DATABASE {} MODIFY NAME = {}", qi(&db), qi(&to)),
+                        vec![Kind::DatabasesFolder, Kind::SystemDatabasesFolder],
+                    ),
+                    Some(Kind::Table { db, schema, name } | Kind::View { db, schema, name } | Kind::Procedure { db, schema, name } | Kind::Function { db, schema, name, .. })
+                        if name != to =>
+                    {
+                        let folders = vec![
+                            Kind::TablesFolder { db: db.clone() },
+                            Kind::ViewsFolder { db: db.clone() },
+                            Kind::ProceduresFolder { db: db.clone() },
+                            Kind::FnFolder { db: db.clone(), sub: "TF" },
+                            Kind::FnFolder { db: db.clone(), sub: "FN" },
+                            Kind::FnFolder { db: db.clone(), sub: "AF" },
+                        ];
+                        (
+                            format!("EXEC {}.sys.sp_rename @objname = {}, @newname = {}", qi(&db), lit(&format!("{}.{}", qi(&schema), qi(&name))), lit(&to)),
+                            folders,
+                        )
+                    }
+                    _ => return,
+                };
+                self.fetch(server, sql, Pending::Renamed { server, folders });
             }
+            Action::Delete { server, node } => self.open_delete(server, node),
             Action::OpenTemplate(i) => {
                 let t = &crate::templates::TEMPLATES[i];
                 let id = self.new_query(ctx, None, None, t.sql);
@@ -1738,11 +2088,94 @@ impl App {
                     tab.title = format!("{}.sql", t.name.replace(' ', ""));
                 }
             }
+            Action::ActivityMonitor { server } => self.open_activity(server),
+            Action::ServerProperties { server } => self.open_task(server, crate::tasks::Task::ServerProps),
+            Action::DatabaseProperties { server, db } => self.open_task(server, crate::tasks::Task::DbProps { db }),
+            Action::NewDatabase { server } => self.open_task(server, crate::tasks::Task::NewDb),
+            Action::Attach { server } => self.open_task(server, crate::tasks::Task::Attach),
+            Action::Detach { server, db } => self.open_task(server, crate::tasks::Task::Detach { db }),
+            Action::Shrink { server, db, files } => self.open_task(server, crate::tasks::Task::Shrink { db, files }),
+            Action::Backup { server, db } => self.open_task(server, crate::tasks::Task::Backup { db }),
+            Action::Restore { server, db } => self.open_task(server, crate::tasks::Task::Restore { db }),
+            Action::GenerateScripts { server, db } => self.open_task(server, crate::tasks::Task::GenScripts { db }),
+            Action::SetState { server, db, online } => {
+                let sql = if online {
+                    format!("ALTER DATABASE {} SET ONLINE", qi(&db))
+                } else {
+                    format!("ALTER DATABASE {} SET OFFLINE WITH ROLLBACK IMMEDIATE", qi(&db))
+                };
+                let done = format!("Database '{db}' is now {}.", if online { "online" } else { "offline" });
+                let node = self.selected_folder(server, &[Kind::DatabasesFolder, Kind::SystemDatabasesFolder]);
+                self.fetch(server, sql, Pending::Ran { server, node, done });
+            }
+            Action::IndexOp { server, obj, op } => {
+                if let ScriptObj::Index { db, schema, table, name } = &obj {
+                    let sql = format!("USE {};\nALTER INDEX {} ON {}.{} {op}", qi(db), qi(name), qi(schema), qi(table));
+                    let node = self.selected_folder(server, &[]);
+                    self.fetch(server, sql, Pending::Ran { server, node, done: format!("Index {name}: {} done.", op.to_lowercase()) });
+                }
+            }
+            Action::JobOp { server, name, op } => {
+                let job = lit(&name);
+                let sql = match op {
+                    "start" => format!("EXEC msdb.dbo.sp_start_job @job_name = {job}"),
+                    "stop" => format!("EXEC msdb.dbo.sp_stop_job @job_name = {job}"),
+                    "enable" => format!("EXEC msdb.dbo.sp_update_job @job_name = {job}, @enabled = 1"),
+                    "disable" => format!("EXEC msdb.dbo.sp_update_job @job_name = {job}, @enabled = 0"),
+                    _ => {
+                        let filter = if name.is_empty() { String::new() } else { format!("WHERE j.name = {job}\n") };
+                        let sql = format!(
+                            "SELECT j.name AS [Job Name], h.step_id AS [Step ID], h.step_name AS [Step Name], \
+                             msdb.dbo.agent_datetime(h.run_date, h.run_time) AS [Run Date], \
+                             CASE h.run_status WHEN 0 THEN 'Failed' WHEN 1 THEN 'Succeeded' WHEN 2 THEN 'Retry' WHEN 3 THEN 'Canceled' ELSE 'In Progress' END AS [Status], \
+                             STUFF(STUFF(RIGHT('000000' + CAST(h.run_duration AS varchar(6)), 6), 5, 0, ':'), 3, 0, ':') AS [Duration], h.message AS [Message]\n\
+                             FROM msdb.dbo.sysjobhistory h JOIN msdb.dbo.sysjobs j ON j.job_id = h.job_id\n{filter}ORDER BY h.instance_id DESC"
+                        );
+                        self.apply(ctx, Action::OpenScript { server, db: Some("msdb".into()), sql, run: true });
+                        return;
+                    }
+                };
+                let node = if matches!(op, "enable" | "disable") { self.selected_folder(server, &[Kind::JobsFolder]) } else { None };
+                let done = match op {
+                    "start" => format!("Job '{name}' started successfully."),
+                    "stop" => format!("Job '{name}' stopped."),
+                    _ => String::new(),
+                };
+                self.fetch(server, sql, Pending::Ran { server, node, done });
+            }
+        }
+    }
+
+    pub(crate) fn fetch_names(&mut self, server: u64, db: String) {
+        let sql = crate::intellisense::names_sql(&db);
+        self.fetch(server, sql, Pending::Names { server, db });
+    }
+
+    /// The loaded folder among `kinds` (or the selected node's parent) to refresh after a change.
+    fn selected_folder(&self, server: u64, kinds: &[Kind]) -> Option<u64> {
+        let s = self.server(server)?;
+        let mut ids = Vec::new();
+        find_loaded(&s.root, kinds, &mut ids);
+        if let Some(id) = ids.first() {
+            return Some(*id);
+        }
+        let (_, node) = self.selected_node?;
+        s.root.parent_of(node).map(|p| p.id)
+    }
+
+    /// Script ... as: fetches what the script needs, or builds it at once.
+    fn script(&mut self, ctx: &egui::Context, server: u64, obj: ScriptObj, kind: ScriptKind, dest: Dest) {
+        match crate::scripting::fetch_sql(&obj, kind) {
+            Some(sql) => self.fetch(server, sql, Pending::Script { server, obj, kind, dest }),
+            None => match crate::scripting::render(&obj, kind, &[], &crate::scripting::Options::script_as()) {
+                Ok(sql) => self.deliver(ctx, server, obj.db(), sql, dest, false),
+                Err(e) => self.notify(e, true),
+            },
         }
     }
 
     /// Sends a "Script ... as" result where the menu asked for it.
-    fn deliver(&mut self, ctx: &egui::Context, server: u64, db: String, sql: String, dest: Dest, run: bool) {
+    pub(crate) fn deliver(&mut self, ctx: &egui::Context, server: u64, db: String, sql: String, dest: Dest, run: bool) {
         match dest {
             Dest::Window => {
                 let tab = self.new_query(ctx, Some(server), Some(db), &sql);
@@ -1787,6 +2220,7 @@ impl App {
             Target::ServerRole(_) => vec![Kind::ServerRolesFolder],
             Target::User { db, .. } => vec![Kind::UsersFolder { db: db.clone() }],
             Target::DbRole { db, .. } => vec![Kind::DbRolesFolder { db: db.clone() }],
+            Target::Schema { db, .. } => vec![Kind::SchemasFolder { db: db.clone() }],
             Target::Object { .. } => Vec::new(),
         };
         let mut ids = Vec::new();
@@ -1816,7 +2250,7 @@ impl App {
     }
 }
 
-fn find_loaded(node: &Node, wanted: &[Kind], out: &mut Vec<u64>) {
+pub(crate) fn find_loaded(node: &Node, wanted: &[Kind], out: &mut Vec<u64>) {
     if wanted.contains(&node.kind) && node.children.is_some() {
         out.push(node.id);
     }

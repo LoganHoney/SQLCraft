@@ -20,6 +20,10 @@ pub struct Settings {
     pub font_size: f32,
     pub results_to_text: bool,
     pub recent_files: Vec<PathBuf>,
+    /// Rows for "Select Top N Rows" (Tools > Options > SQL Server Object Explorer > Commands).
+    pub select_top: u32,
+    /// Query > IntelliSense Enabled.
+    pub intellisense: bool,
 }
 
 impl Default for Settings {
@@ -31,6 +35,8 @@ impl Default for Settings {
             font_size: 14.0,
             results_to_text: false,
             recent_files: Vec::new(),
+            select_top: 1000,
+            intellisense: true,
         }
     }
 }

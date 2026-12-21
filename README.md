@@ -92,9 +92,27 @@ most Flatpak desktops already have Flathub set up).
   dragged, docked, tabbed together or floated. Window → Reset Layout puts them
   back.
 
-Not yet: code completion, execution plans, a table designer, editing rows in
-the grid, backup and restore, activity monitoring, Agent job editing, Microsoft
+- **SSMS 22 dialogs** (branch `ssms22-overhaul`): Database, Server and object
+  Properties, New Database, Back Up and Restore Database, Attach, Detach,
+  Shrink, Generate and Publish Scripts, Edit Top 200 Rows, Activity Monitor,
+  IntelliSense and Query Options. Each uses SSMS's layout: pages on the left, a
+  Script menu at the top, OK and Cancel at the bottom. See
+  [docs/ssms-reference.md](docs/ssms-reference.md).
+
+Not yet: execution plans, a table designer, Agent job editing, Microsoft
 Entra ID sign-in, macOS and Windows builds.
+
+### Updating on Bazzite or Fedora
+
+`tools/sqlcraft-update.sh` installs the latest release if it is newer than the
+one you have. It checks the download against the release's `SHA256SUMS.txt`
+and refuses to install if they don't match.
+
+```sh
+curl -fsSLO https://raw.githubusercontent.com/LoganHoney/SQLCraft/main/tools/sqlcraft-update.sh
+less sqlcraft-update.sh            # read it first
+bash sqlcraft-update.sh            # or --check to only compare, --force to reinstall
+```
 
 ### Keyboard shortcuts
 

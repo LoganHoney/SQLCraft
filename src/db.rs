@@ -256,7 +256,7 @@ impl Table {
         self.columns
             .iter()
             .position(|c| c.eq_ignore_ascii_case(col))
-            .and_then(|i| self.rows[row][i].as_deref())
+            .and_then(|i| self.rows.get(row).and_then(|r| r.get(i)).and_then(|v| v.as_deref()))
             .unwrap_or("")
     }
 }
@@ -450,7 +450,7 @@ impl Worker {
                             broken = true;
                         }
                         self.emit(Event::Message(Message {
-                            text: "Query stopped.".into(),
+                            text: "Query was canceled by user.".into(),
                             is_error: true,
                         }));
                         break 'outer;

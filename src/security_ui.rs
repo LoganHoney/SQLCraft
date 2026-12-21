@@ -4,55 +4,99 @@
 use eframe::egui::{self, Color32, Id, RichText};
 
 use crate::app::App;
-use crate::security::{self, AddPerm, Choices, ExtProp, Form, LoginForm, ObjKind, ObjectForm, Perm, PermState, RoleForm, SecDialog, UserForm};
+use crate::security::{self, AddPerm, Choices, ExtProp, Form, LoginForm, ObjKind, ObjectForm, Perm, PermState, RoleForm, SchemaForm, SecDialog, UserForm};
 
 const RED: Color32 = Color32::from_rgb(214, 66, 56);
 const FIELD: f32 = 320.0;
 
 impl App {
     pub(crate) fn security_dialog(&mut self, ctx: &egui::Context) {
+        let pane = crate::theme::chrome(self.settings.theme).dialog_pane;
+        let Some(server) = self.security.as_ref().map(|d| d.server) else { return };
+        let (server_name, login) = self
+            .server(server)
+            .map(|s| (s.session.info.server.trim().to_string(), s.info.as_ref().map(|i| i.login.clone()).unwrap_or_default()))
+            .unwrap_or_default();
         let Some(d) = &mut self.security else { return };
         let title = d.target.title();
         let (mut close, mut script, mut ok) = (false, false, false);
-        let resp = egui::Modal::new(Id::unique("security_dialog")).show(ctx, |ui| {
-            ui.set_width(800.0);
-            ui.label(RichText::new(&title).size(18.0));
-            ui.add_space(6.0);
-            let SecDialog { form, page, loading, applying, error, add, mapping_row, new_member, .. } = &mut *d;
-            if *loading {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    ui.label("Loading…");
+        let mut script_dest = crate::app::Dest::Window;
+        let mut open = true;
+        egui::Window::new(&title)
+            .id(Id::unique(("security_dialog", d.id)))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .default_size([980.0, 640.0])
+            .min_width(700.0)
+            .min_height(460.0)
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                let SecDialog { form, page, loading, applying, error, add, mapping_row, new_member, .. } = &mut *d;
+                let height = ui.available_height() - 44.0;
+                let pages: Vec<&'static str> = form.as_ref().map(|f| f.pages().to_vec()).unwrap_or_default();
+                ui.horizontal_top(|ui| {
+                    ui.allocate_ui(egui::vec2(192.0, height), |ui| {
+                        crate::tasks::left_pane_ui(ui, pane, &pages, page, true, &server_name, &login, *loading || *applying)
+                    });
+                    ui.vertical(|ui| {
+                        ui.set_height(height);
+                        let ready = form.is_some() && !*applying;
+                        ui.horizontal(|ui| {
+                            ui.add_enabled_ui(ready, |ui| {
+                                ui.menu_button("📜 Script ▾", |ui| {
+                                    for (label, dest) in [
+                                        ("Script Action to New Query Window", crate::app::Dest::Window),
+                                        ("Script Action to File", crate::app::Dest::File),
+                                        ("Script Action to Clipboard", crate::app::Dest::Clipboard),
+                                    ] {
+                                        if ui.button(label).clicked() {
+                                            script = true;
+                                            script_dest = dest;
+                                            ui.close();
+                                        }
+                                    }
+                                    ui.add_enabled(false, egui::Button::new("Script Action to Job"));
+                                });
+                            });
+                            crate::icons::text_button(ui, crate::icons::Icon::Help, "Help", "Help", false);
+                        });
+                        ui.separator();
+                        if let Some(e) = error.as_ref() {
+                            ui.add(egui::Label::new(RichText::new(e).color(RED)).wrap());
+                            ui.separator();
+                        }
+                        if *loading {
+                            ui.horizontal(|ui| {
+                                ui.spinner();
+                                ui.label("Loading...");
+                            });
+                        } else if let Some(f) = form.as_mut() {
+                            let page = (*page).min(pages.len().saturating_sub(1));
+                            egui::ScrollArea::both().id_salt("security_page").auto_shrink([false, false]).show(ui, |ui| {
+                                ui.add_enabled_ui(!*applying, |ui| match f {
+                                    Form::Login(f) => login_page(ui, f, page, add, mapping_row),
+                                    Form::User(f) => user_page(ui, f, page, add),
+                                    Form::Role(f) => role_page(ui, f, page, add, new_member),
+                                    Form::Object(f) => object_page(ui, f, page, add),
+                                    Form::Schema(f) => schema_page(ui, f, page),
+                                });
+                            });
+                        }
+                    });
                 });
-            } else if let Some(f) = form.as_mut() {
-                pages_layout(ui, f, page, *applying, add, mapping_row, new_member);
-            }
-            if let Some(e) = error.as_ref() {
-                ui.add_space(6.0);
-                ui.add(egui::Label::new(RichText::new(e).color(RED)).wrap());
-            }
-            ui.add_space(10.0);
-            crate::dialogs::button_row(ui, |ui| {
-                if ui.button("Cancel").clicked() {
-                    close = true;
-                }
-                let ready = form.is_some() && !*applying;
-                if ui.add_enabled(ready, egui::Button::new("OK")).clicked() {
-                    ok = true;
-                }
-                if ui
-                    .add_enabled(ready, egui::Button::new("Script"))
-                    .on_hover_text("Open the statements in a new query window instead of running them")
-                    .clicked()
-                {
-                    script = true;
-                }
-                if *applying {
-                    ui.spinner();
-                }
+                ui.separator();
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.add_sized([80.0, 24.0], egui::Button::new("Cancel")).clicked() {
+                        close = true;
+                    }
+                    let ready = form.is_some() && !*applying;
+                    if ui.add_enabled(ready, egui::Button::new("OK").min_size(egui::vec2(80.0, 24.0))).clicked() {
+                        ok = true;
+                    }
+                });
             });
-        });
-        if resp.should_close() && !d.applying {
+        if !open && !d.applying {
             close = true;
         }
         if close {
@@ -93,58 +137,14 @@ impl App {
             }
         } else if script {
             let text = security::script_text(&steps);
-            self.new_query(ctx, Some(server), None, &text);
-            self.notify("The script is in a new query window behind this dialog.", false);
+            self.deliver(ctx, server, "master".into(), text, script_dest, false);
+            if script_dest == crate::app::Dest::Window {
+                self.notify("The script is in a new query window behind this dialog.", false);
+            }
         } else {
             self.security_apply(security::exec_batch(&steps));
         }
     }
-}
-
-/// Height of the page area.
-const PAGE_HEIGHT: f32 = 440.0;
-
-/// The page list on the left and the chosen page on the right.
-fn pages_layout(
-    ui: &mut egui::Ui,
-    f: &mut Form,
-    page: &mut usize,
-    applying: bool,
-    add: &mut AddPerm,
-    mapping_row: &mut usize,
-    new_member: &mut String,
-) {
-    ui.horizontal_top(|ui| {
-        ui.vertical(|ui| {
-            ui.set_width(150.0);
-            ui.weak("Select a page");
-            ui.add_space(4.0);
-            for (i, p) in f.pages().iter().enumerate() {
-                if ui.selectable_label(*page == i, *p).clicked() {
-                    *page = i;
-                }
-            }
-        });
-        // A plain separator stretches to the height it is offered, which in a
-        // dialog that sizes itself to its contents grows every frame.
-        ui.add_sized([8.0, PAGE_HEIGHT], egui::Separator::default().vertical());
-        ui.vertical(|ui| {
-            ui.set_width(610.0);
-            egui::ScrollArea::vertical()
-                .id_salt("security_page")
-                .min_scrolled_height(PAGE_HEIGHT)
-                .max_height(PAGE_HEIGHT)
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    ui.add_enabled_ui(!applying, |ui| match f {
-                        Form::Login(f) => login_page(ui, f, *page, add, mapping_row),
-                        Form::User(f) => user_page(ui, f, *page, add),
-                        Form::Role(f) => role_page(ui, f, *page, add, new_member),
-                        Form::Object(f) => object_page(ui, f, *page, add),
-                    });
-                });
-        });
-    });
 }
 
 /// `SQL_LOGIN` -> "SQL login", `WINDOWS_GROUP` -> "Windows group".
@@ -647,6 +647,22 @@ fn object_props(ui: &mut egui::Ui, props: &mut Vec<ExtProp>, noun: &str) {
     }
 }
 
+fn schema_page(ui: &mut egui::Ui, f: &mut SchemaForm, page: usize) {
+    if page == 0 {
+        heading(ui, "General");
+        egui::Grid::new("schema_general").num_columns(2).spacing([16.0, 8.0]).show(ui, |ui| {
+            ui.label("Schema name:");
+            ui.add_enabled(f.original.is_none(), egui::TextEdit::singleline(&mut f.name).desired_width(FIELD));
+            ui.end_row();
+            ui.label("Schema owner:");
+            combo(ui, "schema_owner", &mut f.owner, &f.principals.clone(), Some(""));
+            ui.end_row();
+        });
+    } else {
+        object_props(ui, &mut f.props, "schema");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -676,7 +692,7 @@ mod tests {
     fn sizes(kind: ObjKind, page: usize) -> Vec<egui::Vec2> {
         let ctx = egui::Context::default();
         let mut f = Form::Object(form(kind));
-        let (mut page, mut add, mut row, mut member) = (page, AddPerm::default(), 0, String::new());
+        let mut add = AddPerm::default();
         let mut out = Vec::new();
         for _ in 0..30 {
             let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1000.0))), ..Default::default() };
@@ -684,7 +700,9 @@ mod tests {
                 let resp = egui::Modal::new(Id::unique("t")).show(ctx, |ui| {
                     ui.set_width(800.0);
                     ui.label(RichText::new("Table: dbo.Orders").size(18.0));
-                    pages_layout(ui, &mut f, &mut page, false, &mut add, &mut row, &mut member);
+                    if let Form::Object(o) = &mut f {
+                        object_page(ui, o, page, &mut add);
+                    }
                     ui.add_space(10.0);
                     crate::dialogs::button_row(ui, |ui| {
                         let _ = ui.button("Cancel");

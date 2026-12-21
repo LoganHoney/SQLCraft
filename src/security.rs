@@ -201,18 +201,6 @@ pub fn exec_batch(steps: &[Step]) -> String {
     s
 }
 
-pub fn drop_script(target: &Target) -> Option<(Option<String>, String)> {
-    let (db, sql) = match target {
-        Target::Login(Some(n)) => (None, format!("DROP LOGIN {}", qi(n))),
-        Target::ServerRole(Some(n)) => (None, format!("DROP SERVER ROLE {}", qi(n))),
-        Target::User { db, name: Some(n) } => (Some(db.clone()), format!("DROP USER {}", qi(n))),
-        Target::DbRole { db, name: Some(n) } => (Some(db.clone()), format!("DROP ROLE {}", qi(n))),
-        _ => return None,
-    };
-    let text = script_text(&[Step { db: db.clone(), sql }]);
-    Some((db, text))
-}
-
 // ----- What a dialog is for ---------------------------------------------------
 
 /// `None` names mean "New ...".
@@ -223,20 +211,23 @@ pub enum Target {
     User { db: String, name: Option<String> },
     DbRole { db: String, name: Option<String> },
     Object { db: String, schema: String, name: String, kind: ObjKind },
+    Schema { db: String, name: Option<String> },
 }
 
 impl Target {
     pub fn title(&self) -> String {
         match self {
-            Target::Login(None) => "New Login".into(),
-            Target::Login(Some(n)) => format!("Login: {n}"),
+            Target::Login(None) => "Login - New".into(),
+            Target::Login(Some(n)) => format!("Login Properties - {n}"),
             Target::ServerRole(None) => "New Server Role".into(),
-            Target::ServerRole(Some(n)) => format!("Server Role: {n}"),
-            Target::User { name: None, .. } => "New Database User".into(),
-            Target::User { name: Some(n), .. } => format!("Database User: {n}"),
-            Target::DbRole { name: None, .. } => "New Database Role".into(),
-            Target::DbRole { name: Some(n), .. } => format!("Database Role: {n}"),
-            Target::Object { schema, name, kind, .. } => format!("{}: {schema}.{name}", kind.noun()),
+            Target::ServerRole(Some(n)) => format!("Server Role Properties - {n}"),
+            Target::User { name: None, .. } => "Database User - New".into(),
+            Target::User { name: Some(n), .. } => format!("Database User - {n}"),
+            Target::DbRole { name: None, .. } => "Database Role - New".into(),
+            Target::DbRole { name: Some(n), .. } => format!("Database Role Properties - {n}"),
+            Target::Object { schema, name, kind, .. } => format!("{} Properties - {schema}.{name}", kind.noun()),
+            Target::Schema { name: None, .. } => "Schema - New".into(),
+            Target::Schema { name: Some(n), .. } => format!("Schema Properties - {n}"),
         }
     }
 }
@@ -246,17 +237,19 @@ pub enum Form {
     User(UserForm),
     Role(RoleForm),
     Object(ObjectForm),
+    Schema(SchemaForm),
 }
 
 impl Form {
     pub fn pages(&self) -> &'static [&'static str] {
         match self {
-            Form::Login(_) => &["General", "Server Roles", "Database Access", "Permissions", "Status"],
-            Form::User(_) => &["General", "Schemas Owned", "Roles", "Permissions"],
+            Form::Login(_) => &["General", "Server Roles", "User Mapping", "Securables", "Status"],
+            Form::User(_) => &["General", "Owned Schemas", "Membership", "Securables"],
             Form::Role(r) if r.fixed => &["General"],
-            Form::Role(_) => &["General", "Permissions"],
-            Form::Object(f) if f.kind == ObjKind::Table => &["General", "Permissions", "Row Security", "Extended Properties"],
+            Form::Role(_) => &["General", "Securables"],
+            Form::Object(f) if f.kind == ObjKind::Table => &["General", "Permissions", "Security Predicates", "Extended Properties"],
             Form::Object(_) => &["General", "Permissions", "Extended Properties"],
+            Form::Schema(_) => &["General", "Extended Properties"],
         }
     }
 
@@ -266,6 +259,7 @@ impl Form {
             Form::User(f) => f.steps(),
             Form::Role(f) => f.steps(),
             Form::Object(f) => f.steps(),
+            Form::Schema(f) => f.steps(),
         }
     }
 
@@ -419,6 +413,7 @@ pub fn load_sql(target: &Target) -> String {
         Target::DbRole { db, name } => db_role_load_sql(db, name.as_deref().unwrap_or("")),
         Target::ServerRole(name) => server_role_load_sql(name.as_deref().unwrap_or("")),
         Target::Object { db, schema, name, kind } => object_load_sql(db, schema, name, *kind),
+        Target::Schema { db, name } => schema_load_sql(db, name.as_deref().unwrap_or("")),
     }
 }
 
@@ -429,6 +424,7 @@ pub fn parse(target: &Target, tables: &[Table]) -> Result<Form, String> {
         Target::DbRole { db, name } => parse_role(Some(db), name.as_deref(), tables).map(Form::Role),
         Target::ServerRole(name) => parse_role(None, name.as_deref(), tables).map(Form::Role),
         Target::Object { db, schema, name, kind } => parse_object(db, schema, name, *kind, tables).map(Form::Object),
+        Target::Schema { db, name } => parse_schema(db, name.as_deref(), tables).map(Form::Schema),
     }
 }
 
@@ -964,17 +960,6 @@ pub enum ObjKind {
 }
 
 impl ObjKind {
-    /// From the tree's `TABLE` / `VIEW` / `PROCEDURE` / `FUNCTION`.
-    pub fn from_word(what: &str) -> Option<Self> {
-        Some(match what {
-            "TABLE" => ObjKind::Table,
-            "VIEW" => ObjKind::View,
-            "PROCEDURE" => ObjKind::Procedure,
-            "FUNCTION" => ObjKind::Function,
-            _ => return None,
-        })
-    }
-
     pub fn noun(self) -> &'static str {
         match self {
             ObjKind::Table => "Table",
@@ -1345,6 +1330,88 @@ impl ObjectForm {
     }
 }
 
+// ----- Schemas -------------------------------------------------------------------
+
+/// Schema Properties / Schema - New: name, owner and extended properties.
+pub struct SchemaForm {
+    pub db: String,
+    pub original: Option<String>,
+    pub name: String,
+    pub original_owner: String,
+    pub owner: String,
+    /// Users and roles that can own the schema.
+    pub principals: Vec<String>,
+    pub props: Vec<ExtProp>,
+}
+
+fn schema_load_sql(db: &str, name: &str) -> String {
+    let sql = "SELECT s.name, USER_NAME(s.principal_id) AS owner FROM sys.schemas s WHERE s.name = @n;
+SELECT name FROM sys.database_principals WHERE type IN ('S', 'U', 'G', 'R', 'A', 'E', 'X', 'C', 'K') AND name NOT IN ('guest', 'INFORMATION_SCHEMA', 'sys', 'public') ORDER BY name;
+SELECT ep.name, CAST(ep.value AS nvarchar(max)) AS value FROM sys.extended_properties ep WHERE ep.class = 3 AND ep.major_id = SCHEMA_ID(@n) ORDER BY ep.name;";
+    format!("EXEC {}.sys.sp_executesql {}, N'@n sysname', @n = {};", qi(db), lit(sql), lit(name))
+}
+
+fn parse_schema(db: &str, name: Option<&str>, tables: &[Table]) -> Result<SchemaForm, String> {
+    let info = table(tables, 0)?;
+    if name.is_some() && info.rows.is_empty() {
+        return Err("This schema no longer exists, or you do not have permission to see it.".into());
+    }
+    let owner = info.get(0, "owner").to_string();
+    let e = table(tables, 2)?;
+    let props = (0..e.rows.len())
+        .map(|r| {
+            let value = e.get(r, "value").to_string();
+            ExtProp { name: e.get(r, "name").to_string(), original: Some(value.clone()), value, delete: false }
+        })
+        .collect();
+    Ok(SchemaForm {
+        db: db.to_string(),
+        original: name.map(str::to_string),
+        name: name.unwrap_or("").to_string(),
+        original_owner: owner.clone(),
+        owner,
+        principals: names(table(tables, 1)?),
+        props,
+    })
+}
+
+impl SchemaForm {
+    pub fn steps(&self) -> Result<Vec<Step>, String> {
+        let name = self.name.trim();
+        if name.is_empty() {
+            return Err("Enter a schema name.".into());
+        }
+        let mut steps = Vec::new();
+        match &self.original {
+            None => {
+                let auth = if self.owner.trim().is_empty() { String::new() } else { format!(" AUTHORIZATION {}", qi(self.owner.trim())) };
+                steps.push(in_db(&self.db, format!("CREATE SCHEMA {}{auth}", qi(name))));
+            }
+            Some(_) if self.owner.trim() != self.original_owner && !self.owner.trim().is_empty() => {
+                steps.push(in_db(&self.db, format!("ALTER AUTHORIZATION ON SCHEMA::{} TO {}", qi(name), qi(self.owner.trim()))));
+            }
+            Some(_) => {}
+        }
+        let target = format!("@level0type = N'SCHEMA', @level0name = {}", lit(name));
+        for p in &self.props {
+            let pname = p.name.trim();
+            if pname.is_empty() && !p.delete {
+                return Err("Every extended property needs a name.".into());
+            }
+            let n = lit(pname);
+            let sql = match (&p.original, p.delete) {
+                (None, true) => continue,
+                (Some(_), true) => format!("EXEC sys.sp_dropextendedproperty @name = {n}, {target}"),
+                (None, false) => format!("EXEC sys.sp_addextendedproperty @name = {n}, @value = {}, {target}", lit(&p.value)),
+                (Some(v), false) if *v != p.value => format!("EXEC sys.sp_updateextendedproperty @name = {n}, @value = {}, {target}", lit(&p.value)),
+                _ => continue,
+            };
+            steps.push(in_db(&self.db, sql));
+        }
+        Ok(steps)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1505,13 +1572,6 @@ mod tests {
         assert_eq!(s, ["ALTER SERVER ROLE [ops] ADD MEMBER [b]", "ALTER SERVER ROLE [ops] DROP MEMBER [a]"]);
     }
 
-    #[test]
-    fn drop_scripts() {
-        let (db, s) = drop_script(&Target::User { db: "Shop".into(), name: Some("app".into()) }).unwrap();
-        assert_eq!(db.as_deref(), Some("Shop"));
-        assert_eq!(s, "USE [Shop]\nGO\nDROP USER [app]\nGO\n");
-    }
-
     fn object_tables(info: &[(&str, &str)], builtin: &[&str]) -> Vec<Table> {
         let cols: Vec<&str> = info.iter().map(|(c, _)| *c).collect();
         let vals: Vec<&str> = info.iter().map(|(_, v)| *v).collect();
@@ -1621,7 +1681,7 @@ mod tests {
         assert!(f.general.contains(&("Space used", "3.0 MB".to_string())));
         assert!(f.general.contains(&("Keeps history (system-versioned)", "Yes".to_string())));
         assert!(f.general.contains(&("Lock escalation", "table".to_string())));
-        assert_eq!(Form::Object(f).pages()[2], "Row Security");
+        assert_eq!(Form::Object(f).pages()[2], "Security Predicates");
 
         let tvf = object_tables(&[("name", "fnOpen"), ("type_desc", "SQL_INLINE_TABLE_VALUED_FUNCTION"), ("execute_as", "")], BUILTIN);
         let f = parse_object("Shop", "dbo", "fnOpen", ObjKind::Function, &tvf).unwrap();

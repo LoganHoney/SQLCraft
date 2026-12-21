@@ -36,3 +36,6 @@ strip = true
 # Windows integrated (Kerberos) authentication against Active Directory.
 # Needs MIT krb5 headers and libclang at build time; the Flatpak enables it.
 kerberos = ["tiberius/integrated-auth-gssapi", "dep:libgssapi"]
+# Screenshot automation only: SQLCRAFT_TEST_CONNECT="server|login|password" connects at start.
+# Never enabled in releases.
+test-hooks = []

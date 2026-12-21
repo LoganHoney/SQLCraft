@@ -471,3 +471,141 @@ impl App {
         ctx.request_repaint_after(Duration::from_millis(500));
     }
 }
+
+impl App {
+    /// Query > Query Options...: the SET options this query window sends before each run.
+    pub(crate) fn query_options_dialog(&mut self, ctx: &egui::Context) {
+        let Some(d) = &mut self.query_options else { return };
+        let title = self.tabs.iter().find(|t| t.id == d.tab).map(|t| format!("Query Options - {}", t.title)).unwrap_or_else(|| "Query Options".into());
+        let (mut ok, mut cancel) = (false, false);
+        let resp = egui::Modal::new(Id::unique("query_options")).show(ctx, |ui| {
+            ui.set_width(720.0);
+            ui.label(RichText::new(title).size(16.0));
+            ui.add_space(6.0);
+            ui.horizontal_top(|ui| {
+                ui.vertical(|ui| {
+                    ui.set_width(170.0);
+                    ui.label(RichText::new("Execution").strong());
+                    for (i, p) in ["General", "Advanced", "ANSI"].iter().enumerate() {
+                        ui.horizontal(|ui| {
+                            ui.add_space(14.0);
+                            if ui.selectable_label(d.page == i, *p).clicked() {
+                                d.page = i;
+                            }
+                        });
+                    }
+                    ui.label(RichText::new("Results").strong());
+                    for (i, p) in ["Grid", "Text"].iter().enumerate() {
+                        ui.horizontal(|ui| {
+                            ui.add_space(14.0);
+                            if ui.selectable_label(d.page == i + 3, *p).clicked() {
+                                d.page = i + 3;
+                            }
+                        });
+                    }
+                });
+                ui.add_sized([8.0, 360.0], egui::Separator::default().vertical());
+                ui.vertical(|ui| {
+                    ui.set_min_height(360.0);
+                    let o = &mut d.opts;
+                    match d.page {
+                        0 => {
+                            ui.label("By default, SQL Server returns all rows and the full text of large columns. Use these options to limit results.");
+                            ui.add_space(6.0);
+                            egui::Grid::new("qo_general").num_columns(2).spacing([16.0, 6.0]).show(ui, |ui| {
+                                ui.label("SET ROWCOUNT:");
+                                ui.add(egui::DragValue::new(&mut o.rowcount));
+                                ui.end_row();
+                                ui.label("SET TEXTSIZE:");
+                                ui.horizontal(|ui| {
+                                    ui.add(egui::DragValue::new(&mut o.textsize));
+                                    ui.label("bytes");
+                                });
+                                ui.end_row();
+                                ui.label("Execution time-out:");
+                                ui.horizontal(|ui| {
+                                    ui.add(egui::DragValue::new(&mut o.execution_timeout));
+                                    ui.label("seconds");
+                                });
+                                ui.end_row();
+                                ui.label("Batch separator:");
+                                ui.add_enabled(false, egui::TextEdit::singleline(&mut "GO".to_string()).desired_width(80.0));
+                                ui.end_row();
+                            });
+                        }
+                        1 => {
+                            ui.checkbox(&mut o.nocount, "SET NOCOUNT");
+                            ui.checkbox(&mut o.noexec, "SET NOEXEC");
+                            ui.add_enabled(false, egui::Checkbox::new(&mut false, "SET PARSEONLY"));
+                            ui.checkbox(&mut o.concat_null_yields_null, "SET CONCAT_NULL_YIELDS_NULL");
+                            ui.checkbox(&mut o.arithabort, "SET ARITHABORT");
+                            ui.add_enabled(false, egui::Checkbox::new(&mut false, "SET SHOWPLAN_TEXT"));
+                            ui.checkbox(&mut o.statistics_time, "SET STATISTICS TIME");
+                            ui.checkbox(&mut o.statistics_io, "SET STATISTICS IO");
+                            egui::Grid::new("qo_adv").num_columns(2).spacing([16.0, 6.0]).show(ui, |ui| {
+                                ui.label("SET TRANSACTION ISOLATION LEVEL:");
+                                egui::ComboBox::from_id_salt("qo_iso").width(200.0).selected_text(o.isolation).show_ui(ui, |ui| {
+                                    for l in ["READ UNCOMMITTED", "READ COMMITTED", "REPEATABLE READ", "SERIALIZABLE", "SNAPSHOT"] {
+                                        ui.selectable_value(&mut o.isolation, l, l);
+                                    }
+                                });
+                                ui.end_row();
+                                ui.label("SET DEADLOCK_PRIORITY:");
+                                egui::ComboBox::from_id_salt("qo_dl").width(200.0).selected_text(o.deadlock_priority).show_ui(ui, |ui| {
+                                    for l in ["Low", "Normal", "High"] {
+                                        ui.selectable_value(&mut o.deadlock_priority, l, l);
+                                    }
+                                });
+                                ui.end_row();
+                                ui.label("SET LOCK TIMEOUT:");
+                                ui.horizontal(|ui| {
+                                    ui.add(egui::DragValue::new(&mut o.lock_timeout).range(-1..=i32::MAX));
+                                    ui.label("milliseconds");
+                                });
+                                ui.end_row();
+                            });
+                            ui.checkbox(&mut o.xact_abort, "SET XACT_ABORT");
+                        }
+                        2 => {
+                            ui.add_enabled(false, egui::Checkbox::new(&mut false, "SET ANSI_DEFAULTS"));
+                            ui.checkbox(&mut o.quoted_identifier, "SET QUOTED_IDENTIFIER");
+                            ui.add_enabled(false, egui::Checkbox::new(&mut true, "SET ANSI_NULL_DFLT_ON"));
+                            ui.checkbox(&mut o.implicit_transactions, "SET IMPLICIT_TRANSACTIONS");
+                            ui.checkbox(&mut o.cursor_close_on_commit, "SET CURSOR_CLOSE_ON_COMMIT");
+                            ui.checkbox(&mut o.ansi_padding, "SET ANSI_PADDING");
+                            ui.checkbox(&mut o.ansi_warnings, "SET ANSI_WARNINGS");
+                            ui.checkbox(&mut o.ansi_nulls, "SET ANSI_NULLS");
+                        }
+                        _ => {
+                            ui.label("Results options apply to all query windows and are set under Tools > Options.");
+                        }
+                    }
+                });
+            });
+            ui.add_space(8.0);
+            button_row(ui, |ui| {
+                if ui.button("Cancel").clicked() {
+                    cancel = true;
+                }
+                if ui.button("OK").clicked() {
+                    ok = true;
+                }
+                if ui.button("Reset").clicked() {
+                    d.opts = crate::app::SetOptions::default();
+                }
+            });
+        });
+        if resp.should_close() {
+            cancel = true;
+        }
+        if ok {
+            let (tab, opts) = (d.tab, d.opts.clone());
+            if let Some(t) = self.tab_mut(tab) {
+                t.opts = opts;
+            }
+            self.query_options = None;
+        } else if cancel {
+            self.query_options = None;
+        }
+    }
+}

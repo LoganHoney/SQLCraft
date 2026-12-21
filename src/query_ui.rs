@@ -21,6 +21,9 @@ impl App {
         let server = self.tab(id).and_then(|t| self.server_name(t));
         let mut export = None;
         let mut find_action = None;
+        self.completion_keys(ui.ctx(), id);
+        let typed = ui.input(|i| i.events.iter().rev().find_map(|e| if let egui::Event::Text(t) = e { t.chars().last() } else { None }));
+        let before = self.tab(id).map(|t| t.sql.len());
         let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else { return };
 
         egui::Panel::bottom(Id::unique(("status", id)))
@@ -40,6 +43,8 @@ impl App {
         }
         egui::CentralPanel::no_frame().show(ui, |ui| editor_ui(ui, tab, &p));
 
+        let changed = self.tab(id).map(|t| t.sql.len()) != before;
+        self.completion_after_edit(ui.ctx(), id, changed, typed);
         if let Some(csv) = export {
             self.export_csv(csv);
         }
@@ -144,6 +149,8 @@ fn editor_ui(ui: &mut egui::Ui, tab: &mut QueryTab, p: &Palette) {
                     tab.focus_editor = false;
                 }
                 if let Some(range) = out.cursor_range {
+                    let caret = out.galley.pos_from_cursor(range.primary).translate(out.galley_pos.to_vec2());
+                    tab.caret = Some(caret.left_top());
                     let [a, b] = range.sorted_cursors();
                     tab.selection = Some((a.index.into(), b.index.into()));
                     if tab.scroll_to_cursor {
@@ -163,17 +170,17 @@ fn status_bar(ui: &mut egui::Ui, tab: &QueryTab, server: Option<&str>, custom: O
     let bad = if custom.is_some() { fg } else { Color32::from_rgb(214, 66, 56) };
     ui.horizontal_centered(|ui| {
         let (icon, text, color) = if tab.running {
-            ("⏳", "Running…", fg)
+            ("⏳", "Executing query...", fg)
         } else if let Some(e) = &tab.connect_error {
             ("⚠", e.lines().next().unwrap_or(""), bad)
         } else {
             match tab.outcome {
-                Some(Outcome::Success) => ("✔", "Query finished.", ok),
-                Some(Outcome::Errors) => ("⚠", "Query finished with errors.", bad),
-                Some(Outcome::Cancelled) => ("⏹", "Query stopped.", bad),
+                Some(Outcome::Success) => ("✔", "Query executed successfully.", ok),
+                Some(Outcome::Errors) => ("⚠", "Query completed with errors.", bad),
+                Some(Outcome::Cancelled) => ("⏹", "Query was canceled by user.", bad),
                 None if tab.session.is_none() => ("○", "Disconnected.", fg),
                 None if tab.server_info.is_none() => ("…", "Connecting…", fg),
-                None => ("●", "Connected", ok),
+                None => ("●", "Connected. (1/1)", ok),
             }
         };
         ui.label(RichText::new(icon).color(color));

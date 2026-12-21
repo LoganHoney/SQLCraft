@@ -71,4 +71,5 @@ SQLCraft is a community app, not part of storytold: a SQL Server management tool
 - **Unsafe code:** only `src/kerberos.rs` (calls into the system GSSAPI library), which has `#![allow(unsafe_code)]` and a `// SAFETY:` comment on each block; `src/main.rs` denies `unsafe_code` everywhere else. Non-test code does not panic; `src/main.rs` denies the panicking lints.
 - **CI** runs here, not through storytold/craft-common-actions, because this repository is outside storytold.
 - **Feature names** and why they were chosen are in `docs/feature-names.md`.
+- **SSMS 22 overhaul** (branch `ssms22-overhaul`): `tasks.rs` is the shared dialog shell and the task dialogs; `props.rs` the property grid and permissions grid; `dbprops.rs` database and server properties; `scripting.rs` Script As output; `genscripts.rs`, `editrows.rs`, `activity.rs`, `intellisense.rs` as named; `icons.rs` icons drawn in code. What each covers, and the screenshot hooks (`--features test-hooks`), are in `docs/ssms-reference.md`.
 - **Progress log:** none yet.
