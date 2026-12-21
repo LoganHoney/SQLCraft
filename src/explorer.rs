@@ -329,11 +329,20 @@ pub struct Node {
     pub children: Option<Vec<Node>>,
     pub loading: bool,
     pub error: Option<String>,
+    /// Object Explorer Filter Settings on a Tables, Views, Stored Procedures or Functions folder.
+    pub filter: Option<Filter>,
 }
 
 impl Node {
     pub fn new(id: u64, label: impl Into<String>, kind: Kind) -> Self {
-        Self { id, label: label.into(), kind, children: None, loading: false, error: None }
+        Self { id, label: label.into(), kind, children: None, loading: false, error: None, filter: None }
+    }
+
+    /// Sets or clears the filter, and marks the folder "(filtered)" as SSMS does.
+    pub fn set_filter(&mut self, filter: Option<Filter>) {
+        let base = self.label.trim_end_matches(FILTERED).to_string();
+        self.label = if filter.is_some() { format!("{base}{FILTERED}") } else { base };
+        self.filter = filter;
     }
 
     pub fn find_mut(&mut self, id: u64) -> Option<&mut Node> {
@@ -556,6 +565,112 @@ pub fn static_children(kind: &Kind, next_id: &mut dyn FnMut() -> u64) -> Option<
 
 fn object(db: &str, schema: &str, name: &str) -> String {
     lit(&format!("{}.{}.{}", qi(db), qi(schema), qi(name)))
+}
+
+// ----- Object Explorer Filter ------------------------------------------------------
+
+const FILTERED: &str = " (filtered)";
+
+/// The operators SSMS offers, in its words.
+pub const TEXT_OPS: &[&str] = &["Contains", "Equals", "Does not contain"];
+pub const DATE_OPS: &[&str] = &["Equals", "Less than", "Less than or equal", "Greater than", "Greater than or equal", "Between", "Not between"];
+
+/// One row of Filter Settings: Property, Operator, Value (and the second
+/// value of Between / Not between).
+#[derive(Clone, Debug, PartialEq)]
+pub struct FilterRow {
+    pub property: &'static str,
+    pub op: &'static str,
+    pub value: String,
+    pub value2: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Filter {
+    pub rows: Vec<FilterRow>,
+}
+
+impl Filter {
+    /// The empty settings for a folder: Name, Schema, Owner, Creation Date.
+    pub fn blank() -> Self {
+        let row = |property, op| FilterRow { property, op, value: String::new(), value2: String::new() };
+        Self { rows: vec![row("Name", "Contains"), row("Schema", "Contains"), row("Owner", "Contains"), row("Creation Date", "Equals")] }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.rows.iter().all(|r| r.value.trim().is_empty())
+    }
+
+    /// The WHERE condition for objects `o` in schemas `s` of database `db`.
+    /// Dates that do not parse are an error rather than a silent no-op.
+    pub fn condition(&self, db: &str) -> Result<String, String> {
+        let mut parts = Vec::new();
+        for r in self.rows.iter().filter(|r| !r.value.trim().is_empty()) {
+            let v = r.value.trim();
+            let column = match r.property {
+                "Name" => "o.name".to_string(),
+                "Schema" => "s.name".to_string(),
+                "Owner" => format!("(SELECT dp.name FROM {}.sys.database_principals dp WHERE dp.principal_id = COALESCE(o.principal_id, s.principal_id))", qi(db)),
+                _ => {
+                    let date = |d: &str| -> Result<String, String> {
+                        if valid_date(d) {
+                            Ok(format!("CONVERT(date, {}, 23)", lit(d)))
+                        } else {
+                            Err(format!("\"{d}\" is not a date. Use the form 2024-12-31."))
+                        }
+                    };
+                    let a = date(v)?;
+                    let c = "CAST(o.create_date AS date)";
+                    parts.push(match r.op {
+                        "Less than" => format!("{c} < {a}"),
+                        "Less than or equal" => format!("{c} <= {a}"),
+                        "Greater than" => format!("{c} > {a}"),
+                        "Greater than or equal" => format!("{c} >= {a}"),
+                        "Between" => format!("{c} BETWEEN {a} AND {}", date(r.value2.trim())?),
+                        "Not between" => format!("{c} NOT BETWEEN {a} AND {}", date(r.value2.trim())?),
+                        _ => format!("{c} = {a}"),
+                    });
+                    continue;
+                }
+            };
+            let like = v.replace('[', "[[]").replace('%', "[%]").replace('_', "[_]");
+            parts.push(match r.op {
+                "Equals" => format!("{column} = {}", lit(v)),
+                "Does not contain" => format!("{column} NOT LIKE {}", lit(&format!("%{like}%"))),
+                _ => format!("{column} LIKE {}", lit(&format!("%{like}%"))),
+            });
+        }
+        Ok(parts.join(" AND "))
+    }
+}
+
+/// `2024-12-31`.
+fn valid_date(d: &str) -> bool {
+    let p: Vec<&str> = d.split('-').collect();
+    p.len() == 3 && p[0].len() == 4 && p[1].len() == 2 && p[2].len() == 2 && p.iter().all(|x| x.chars().all(|c| c.is_ascii_digit()))
+}
+
+/// Folders Filter Settings applies to.
+pub fn filterable(kind: &Kind) -> bool {
+    matches!(kind, Kind::TablesFolder { .. } | Kind::ViewsFolder { .. } | Kind::ProceduresFolder { .. } | Kind::FnFolder { .. })
+}
+
+/// `children_sql` narrowed by the folder's filter.
+pub fn filtered_children_sql(kind: &Kind, filter: Option<&Filter>) -> Option<Result<String, String>> {
+    let sql = children_sql(kind)?;
+    let db = match kind {
+        Kind::TablesFolder { db } | Kind::ViewsFolder { db } | Kind::ProceduresFolder { db } | Kind::FnFolder { db, .. } => Some(db.as_str()),
+        _ => None,
+    };
+    let (Some(f), Some(db)) = (filter.filter(|f| !f.is_empty()), db) else { return Some(Ok(sql)) };
+    let cond = match f.condition(db) {
+        Ok(c) => c,
+        Err(e) => return Some(Err(e)),
+    };
+    Some(Ok(match sql.rfind(" ORDER BY ") {
+        Some(i) => format!("{} AND ({cond}){}", &sql[..i], &sql[i..]),
+        None => sql,
+    }))
 }
 
 /// SQL that lists a node's children, for nodes that need a query.
@@ -948,6 +1063,46 @@ pub fn new_object_script(db: &str, template: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn filter_narrows_the_folder_query() {
+        let kind = Kind::TablesFolder { db: "Adv'Works".into() };
+        let mut f = Filter::blank();
+        f.rows[0].value = "O'Brien_%".into();
+        f.rows[1].op = "Equals";
+        f.rows[1].value = "Person".into();
+        let sql = filtered_children_sql(&kind, Some(&f)).and_then(Result::ok).unwrap_or_default();
+        assert!(sql.contains("AND (o.name LIKE N'%O''Brien[_][%]%' AND s.name = N'Person') ORDER BY s.name, o.name"), "{sql}");
+        // No values: the plain folder query.
+        assert_eq!(filtered_children_sql(&kind, Some(&Filter::blank())), children_sql(&kind).map(Ok));
+    }
+
+    #[test]
+    fn filter_dates_and_owner() {
+        let mut f = Filter::blank();
+        f.rows[2].op = "Does not contain";
+        f.rows[2].value = "dbo".into();
+        f.rows[3].op = "Between";
+        f.rows[3].value = "2024-01-01".into();
+        f.rows[3].value2 = "2024-12-31".into();
+        let c = f.condition("Shop").unwrap_or_default();
+        assert!(c.contains("[Shop].sys.database_principals dp WHERE dp.principal_id = COALESCE(o.principal_id, s.principal_id)) NOT LIKE N'%dbo%'"), "{c}");
+        assert!(c.contains("CAST(o.create_date AS date) BETWEEN CONVERT(date, N'2024-01-01', 23) AND CONVERT(date, N'2024-12-31', 23)"), "{c}");
+        f.rows[3].value2 = "next week".into();
+        assert!(f.condition("Shop").is_err());
+    }
+
+    #[test]
+    fn filtered_label() {
+        let mut n = Node::new(1, "Tables", Kind::TablesFolder { db: "x".into() });
+        n.set_filter(Some(Filter::blank()));
+        assert_eq!(n.label, "Tables (filtered)");
+        n.set_filter(Some(Filter::blank()));
+        assert_eq!(n.label, "Tables (filtered)");
+        n.set_filter(None);
+        assert_eq!(n.label, "Tables");
+        assert!(!filterable(&Kind::SchemasFolder { db: "x".into() }));
+    }
     use super::*;
 
     #[test]

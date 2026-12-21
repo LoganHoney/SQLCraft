@@ -353,6 +353,83 @@ impl App {
         }
     }
 
+    /// Object Explorer Filter Settings: a Property | Operator | Value grid,
+    /// Clear Filter, and OK / Cancel.
+    pub(crate) fn filter_dialog(&mut self, ctx: &egui::Context) {
+        let Some(d) = &mut self.filter_dialog else { return };
+        let mut ok = false;
+        let mut close = false;
+        let r = egui::Modal::new(Id::unique("filter-settings")).show(ctx, |ui| {
+            ui.set_width(560.0);
+            ui.label(RichText::new("Object Explorer Filter Settings").strong());
+            ui.add_space(6.0);
+            ui.label("Filter Criteria:");
+            egui::Frame::group(ui.style()).show(ui, |ui| {
+                egui::Grid::new("filter-grid").num_columns(3).striped(true).min_col_width(120.0).show(ui, |ui| {
+                    for h in ["Property", "Operator", "Value"] {
+                        ui.label(RichText::new(h).strong());
+                    }
+                    ui.end_row();
+                    for (i, row) in d.filter.rows.iter_mut().enumerate() {
+                        ui.label(row.property);
+                        let ops = if row.property == "Creation Date" { crate::explorer::DATE_OPS } else { crate::explorer::TEXT_OPS };
+                        egui::ComboBox::from_id_salt(("filter-op", i)).width(150.0).selected_text(row.op).show_ui(ui, |ui| {
+                            for op in ops {
+                                ui.selectable_value(&mut row.op, op, *op);
+                            }
+                        });
+                        let two = matches!(row.op, "Between" | "Not between");
+                        let hint = if row.property == "Creation Date" { "yyyy-mm-dd" } else { "" };
+                        ui.horizontal(|ui| {
+                            let w = if two { 110.0 } else { 240.0 };
+                            ui.add(egui::TextEdit::singleline(&mut row.value).hint_text(hint).min_size(egui::vec2(w, 0.0)).desired_width(w));
+                            if two {
+                                ui.label("and");
+                                ui.add(egui::TextEdit::singleline(&mut row.value2).hint_text(hint).min_size(egui::vec2(w, 0.0)).desired_width(w));
+                            }
+                        });
+                        ui.end_row();
+                    }
+                });
+            });
+            if let Some(e) = &d.error {
+                ui.colored_label(ui.visuals().error_fg_color, e);
+            }
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui.button("Clear Filter").clicked() {
+                    d.filter = crate::explorer::Filter::blank();
+                    d.error = None;
+                }
+                button_row(ui, |ui| {
+                    if ui.button("Cancel").clicked() {
+                        close = true;
+                    }
+                    if ui.button("OK").clicked() {
+                        ok = true;
+                    }
+                });
+            });
+            if ui.input(|i| i.key_pressed(Key::Enter)) {
+                ok = true;
+            }
+        });
+        if ok {
+            match d.filter.condition("db") {
+                Ok(_) => {
+                    let (server, node, filter) = (d.server, d.node, d.filter.clone());
+                    self.filter_dialog = None;
+                    self.apply(ctx, crate::app::Action::SetFilter { server, node, filter: Some(filter) });
+                    return;
+                }
+                Err(e) => d.error = Some(e),
+            }
+        }
+        if close || r.should_close() {
+            self.filter_dialog = None;
+        }
+    }
+
     pub(crate) fn template_params_dialog(&mut self, ctx: &egui::Context) {
         let Some((tab, params)) = &mut self.template_params else { return };
         let tab = *tab;

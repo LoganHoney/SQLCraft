@@ -374,6 +374,10 @@ pub(crate) enum Pending {
 pub(crate) enum Action {
     Expand { server: u64, node: u64 },
     Refresh { server: u64, node: u64 },
+    /// Open Object Explorer Filter Settings for a folder.
+    FilterSettings { server: u64, node: u64 },
+    /// Set or remove a folder's filter, then refresh it.
+    SetFilter { server: u64, node: u64, filter: Option<explorer::Filter> },
     NewQuery { server: u64, db: Option<String> },
     Connect,
     Script { server: u64, obj: ScriptObj, kind: ScriptKind, dest: Dest },
@@ -429,6 +433,14 @@ pub(crate) struct ConnectDialog {
     /// The current Kerberos ticket, once looked up.
     pub principal: Option<Result<String, String>>,
     pub checking_principal: bool,
+}
+
+/// Object Explorer Filter Settings for one folder.
+pub(crate) struct FilterDialog {
+    pub server: u64,
+    pub node: u64,
+    pub filter: explorer::Filter,
+    pub error: Option<String>,
 }
 
 pub(crate) enum Confirm {
@@ -531,6 +543,7 @@ pub struct App {
     pub(crate) selected_node: Option<(u64, u64)>,
     pub(crate) connect: Option<ConnectDialog>,
     pub(crate) confirm: Option<Confirm>,
+    pub(crate) filter_dialog: Option<FilterDialog>,
     pub(crate) toast: Option<(String, bool, Instant)>,
     pub(crate) show_about: bool,
     pub(crate) show_options: bool,
@@ -553,6 +566,9 @@ pub struct App {
     /// Screenshot automation: text to type one character a frame, after the given time.
     #[cfg(feature = "test-hooks")]
     pub(crate) test_type: Option<(Instant, std::collections::VecDeque<char>)>,
+    /// Screenshot automation: `SQLCRAFT_TEST_EXPAND`, a `/` path of node labels to open and select.
+    #[cfg(feature = "test-hooks")]
+    pub(crate) test_expand: Vec<String>,
     /// Screenshot automation: (when, where) clicks.
     #[cfg(feature = "test-hooks")]
     pub(crate) test_clicks: Vec<(Instant, egui::Pos2)>,
@@ -686,6 +702,7 @@ impl App {
             selected_node: None,
             connect: None,
             confirm: None,
+            filter_dialog: None,
             toast: None,
             show_about: false,
             show_options: false,
@@ -696,6 +713,8 @@ impl App {
             inject: Vec::new(),
             #[cfg(feature = "test-hooks")]
             test_type: None,
+            #[cfg(feature = "test-hooks")]
+            test_expand: Vec::new(),
             #[cfg(feature = "test-hooks")]
             test_clicks: Vec::new(),
             #[cfg(feature = "test-hooks")]
@@ -746,11 +765,37 @@ impl App {
         Ok(app)
     }
 
+    /// Screenshot automation: opens each node of `test_expand` as it loads, then selects the last.
+    #[cfg(feature = "test-hooks")]
+    pub(crate) fn test_expand_step(&mut self, ctx: &egui::Context) {
+        if self.test_expand.is_empty() {
+            return;
+        }
+        ctx.request_repaint_after(std::time::Duration::from_millis(200));
+        let Some(server) = self.servers.first() else { return };
+        let mut node = &server.root;
+        for (i, label) in self.test_expand.iter().enumerate() {
+            let Some(c) = node.children.iter().flatten().find(|c| c.label == *label) else { return };
+            let mut st = CollapsingState::load_with_default_open(ctx, node_ui_id(server.id, c.id), false);
+            if i + 1 == self.test_expand.len() {
+                self.selected_node = Some((server.id, c.id));
+                self.test_expand.clear();
+                return;
+            }
+            if !st.is_open() {
+                st.set_open(true);
+                st.store(ctx);
+            }
+            node = c;
+        }
+    }
+
     /// Screenshot automation: `SQLCRAFT_TEST_OPEN` opens a dialog once connected.
     #[cfg(feature = "test-hooks")]
     fn test_open(&mut self, ctx: &egui::Context, server: u64) {
         if let Ok(clicks) = std::env::var("SQLCRAFT_TEST_CLICKS") {
-            let at = Instant::now() + std::time::Duration::from_secs(4);
+            let secs = std::env::var("SQLCRAFT_TEST_CLICKS_AT").ok().and_then(|s| s.parse().ok()).unwrap_or(4);
+            let at = Instant::now() + std::time::Duration::from_secs(secs);
             self.test_clicks = clicks
                 .split_whitespace()
                 .filter_map(|c| c.split_once(',').and_then(|(x, y)| Some(egui::pos2(x.parse().ok()?, y.parse().ok()?))))
@@ -758,8 +803,12 @@ impl App {
                 .map(|(i, p)| (at + std::time::Duration::from_millis(1500 * i as u64), p))
                 .collect();
         }
+        if let Ok(path) = std::env::var("SQLCRAFT_TEST_EXPAND") {
+            self.test_expand = path.split('/').map(str::to_string).collect();
+        }
         if let Ok(text) = std::env::var("SQLCRAFT_TEST_TYPE") {
-            self.test_type = Some((Instant::now() + std::time::Duration::from_secs(3), text.chars().collect()));
+            let secs = std::env::var("SQLCRAFT_TEST_TYPE_AT").ok().and_then(|s| s.parse().ok()).unwrap_or(3);
+            self.test_type = Some((Instant::now() + std::time::Duration::from_secs(secs), text.chars().collect()));
         }
         let Ok(spec) = std::env::var("SQLCRAFT_TEST_OPEN") else { return };
         let (what, arg) = spec.split_once(':').unwrap_or((spec.as_str(), ""));
@@ -2009,9 +2058,14 @@ impl App {
                                 next
                             }) {
                                 n.children = Some(kids);
-                            } else if let Some(sql) = explorer::children_sql(&n.kind) {
-                                n.loading = true;
-                                query = Some(sql);
+                            } else if let Some(sql) = explorer::filtered_children_sql(&n.kind, n.filter.as_ref()) {
+                                match sql {
+                                    Ok(sql) => {
+                                        n.loading = true;
+                                        query = Some(sql);
+                                    }
+                                    Err(e) => n.error = Some(e),
+                                }
                             } else {
                                 n.children = Some(Vec::new());
                             }
@@ -2029,6 +2083,20 @@ impl App {
                         Pending::Databases { server },
                     );
                 }
+            }
+            Action::FilterSettings { server, node } => {
+                if let Some(n) = self.servers.iter().find(|s| s.id == server).and_then(|s| s.root.find(node))
+                    && explorer::filterable(&n.kind)
+                {
+                    let filter = n.filter.clone().unwrap_or_else(explorer::Filter::blank);
+                    self.filter_dialog = Some(FilterDialog { server, node, filter, error: None });
+                }
+            }
+            Action::SetFilter { server, node, filter } => {
+                if let Some(n) = self.server_mut(server).and_then(|s| s.root.find_mut(node)) {
+                    n.set_filter(filter.filter(|f| !f.is_empty()));
+                }
+                self.apply(ctx, Action::Refresh { server, node });
             }
             Action::NewQuery { server, db } => {
                 self.new_query(ctx, Some(server), db, "");

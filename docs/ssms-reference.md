@@ -26,6 +26,7 @@ Every properties dialog and task uses one layout (`tasks::left_pane_ui`):
 
 | SSMS feature | SQLCraft file | Notes |
 |---|---|---|
+| Object Explorer Filter Settings (Tables, Views, Stored Procedures, Functions folders): Name, Schema, Owner, Creation Date with Contains / Equals / Does not contain and date comparisons | `explorer.rs`, `dialogs.rs` | Folder reads "(filtered)"; Filter ▸ Remove Filter or Clear Filter restores it; the toolbar funnel opens it for the selected folder |
 | Database Properties (General, Files, Filegroups, Options, Change Tracking, Permissions, Extended Properties, Query Store) | `dbprops.rs` | Property grid with categories and a description area |
 | New Database | `dbprops.rs` | Files follow the name as you type (`db`, `db_log`) |
 | Server Properties (General, Memory, Processors, Security, Connections, Database Settings, Advanced, Permissions) | `dbprops.rs` | `sp_configure` runs inside `show advanced options` and `RECONFIGURE WITH OVERRIDE` |
@@ -59,6 +60,8 @@ Build with `--features test-hooks`, then:
   `exec:...`, `login:name`, `query:SQL` (opens) or `run:SQL` (opens and runs).
 - `SQLCRAFT_TEST_TYPE` types text into the focused editor three seconds
   after connecting, one character a frame.
+- `SQLCRAFT_TEST_EXPAND=Databases/AdventureWorks2022/Tables` opens each node of the path as it loads and selects the last.
+- `SQLCRAFT_TEST_CLICKS_AT` / `SQLCRAFT_TEST_TYPE_AT` move the first click / first typed character to that many seconds after connecting (defaults 4 and 3).
 - `SQLCRAFT_TEST_CLICKS="x,y x,y"` clicks those points, 1.5 seconds apart,
   starting four seconds after connecting.
 - `SQLCRAFT_TEST_PAGE` opens the dialog at a page (`Permissions`; a number for

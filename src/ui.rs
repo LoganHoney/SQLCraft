@@ -122,6 +122,13 @@ impl App {
     pub(crate) fn frame(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         #[cfg(feature = "test-hooks")]
+        {
+            self.test_expand_step(&ctx);
+            if !self.test_clicks.is_empty() {
+                ctx.request_repaint_after(std::time::Duration::from_millis(50));
+            }
+        }
+        #[cfg(feature = "test-hooks")]
         if let Some((at, chars)) = &mut self.test_type {
             if std::time::Instant::now() >= *at {
                 match chars.pop_front() {
@@ -195,6 +202,7 @@ impl App {
         self.about_dialog(&ctx);
         self.options_dialog(&ctx);
         self.goto_dialog(&ctx);
+        self.filter_dialog(&ctx);
         self.template_params_dialog(&ctx);
         self.security_dialog(&ctx);
         self.query_options_dialog(&ctx);
@@ -607,7 +615,11 @@ impl App {
                         actions.push(Action::Disconnect { server });
                     }
                 icons::tool_button(ui, Icon::Stop, "Stop", false);
-                icons::tool_button(ui, Icon::Filter, "Filter", false);
+                let can_filter = sel.and_then(|(sv, n)| self.servers.iter().find(|s| s.id == sv)?.root.find(n)).is_some_and(|n| explorer::filterable(&n.kind));
+                if icons::tool_button(ui, Icon::Filter, "Filter", can_filter)
+                    && let Some((server, node)) = sel {
+                        actions.push(Action::FilterSettings { server, node });
+                    }
                 if icons::tool_button(ui, Icon::Refresh, "Refresh", sel.is_some())
                     && let Some((server, node)) = sel {
                         actions.push(Action::Refresh { server, node });
@@ -1090,7 +1102,19 @@ fn context_menu(r: &egui::Response, server: u64, node: &Node, actions: &mut Vec<
                     actions.push(Action::OpenScript { server, db: Some(db.clone()), sql: explorer::new_object_script(db, template), run: false });
                 }
                 ui.separator();
-                disabled(ui, "Filter");
+                if explorer::filterable(k) {
+                    ui.menu_button("Filter", |ui| {
+                        if button(ui, "Filter Settings") {
+                            actions.push(Action::FilterSettings { server, node: node.id });
+                        }
+                        if ui.add_enabled(node.filter.is_some(), egui::Button::new("Remove Filter")).clicked() {
+                            ui.close();
+                            actions.push(Action::SetFilter { server, node: node.id, filter: None });
+                        }
+                    });
+                } else {
+                    disabled(ui, "Filter");
+                }
                 tail(ui, server, node, actions, false, false, None);
             }
             Kind::Table { db, .. } | Kind::View { db, .. } => {
