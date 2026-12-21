@@ -23,7 +23,7 @@
   <a href="#licence"><img src="https://img.shields.io/badge/licence-MIT%20OR%20Apache--2.0-blue" alt="Licence" /></a>
 </p>
 
-SQLCraft is early (0.2.x) and Linux-only for now. If you have used the usual
+SQLCraft is early (0.3.x) and Linux-only for now. If you have used the usual
 Windows SQL Server tools, the layout and keyboard shortcuts will feel familiar;
 the wording, icons and colours are SQLCraft's own.
 
