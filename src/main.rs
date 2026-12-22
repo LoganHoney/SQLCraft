@@ -21,6 +21,7 @@ mod props;
 mod scripting;
 mod tasks;
 mod format;
+mod grid;
 mod kerberos;
 mod query_ui;
 mod security;

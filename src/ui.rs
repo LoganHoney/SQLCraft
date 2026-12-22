@@ -133,6 +133,20 @@ impl App {
             if std::time::Instant::now() >= *at {
                 match chars.pop_front() {
                     Some('\n') => self.inject.push(egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }),
+                    Some(c @ '\u{E000}'..='\u{E006}') => {
+                        let key = |key, modifiers| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
+                        let (k, m) = (egui::Key::ArrowDown, egui::Modifiers::NONE);
+                        let ev = match c {
+                            '\u{E000}' => egui::Event::Copy,
+                            '\u{E001}' => key(egui::Key::C, egui::Modifiers::CTRL | egui::Modifiers::SHIFT),
+                            '\u{E002}' => key(egui::Key::A, egui::Modifiers::COMMAND),
+                            '\u{E003}' => key(k, m),
+                            '\u{E004}' => key(k, egui::Modifiers::SHIFT),
+                            '\u{E005}' => key(egui::Key::ArrowRight, m),
+                            _ => key(egui::Key::ArrowRight, egui::Modifiers::SHIFT),
+                        };
+                        self.inject.push(ev);
+                    }
                     Some(c) => self.inject.push(egui::Event::Text(c.to_string())),
                     None => self.test_type = None,
                 }

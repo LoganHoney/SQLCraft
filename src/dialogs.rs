@@ -275,7 +275,7 @@ impl App {
         }
         let mut close = false;
         let r = egui::Modal::new(Id::unique("options")).show(ctx, |ui| {
-            ui.set_width(420.0);
+            ui.set_width(480.0);
             ui.label(RichText::new("Options").size(18.0));
             ui.add_space(8.0);
             egui::Grid::new("opts").num_columns(2).spacing([12.0, 10.0]).show(ui, |ui| {
@@ -303,6 +303,10 @@ impl App {
                 ui.add(egui::DragValue::new(&mut self.settings.max_rows).range(100..=10_000_000).speed(1000));
                 ui.end_row();
             });
+            ui.add_space(8.0);
+            ui.label(RichText::new("Query Results > SQL Server > Results to Grid").strong());
+            ui.checkbox(&mut self.settings.grid_headers, "Include column headers when copying or saving the results");
+            ui.checkbox(&mut self.settings.retain_crlf, "Retain CR/LF on copy or save");
             ui.add_space(10.0);
             button_row(ui, |ui| {
                 if ui.button("OK").clicked() {

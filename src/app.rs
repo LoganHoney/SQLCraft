@@ -66,20 +66,21 @@ impl ResultSet {
         self.rows.extend(rows);
     }
 
-    pub fn header_line(&self, sep: &str) -> String {
-        self.columns.iter().map(|c| c.name.as_str()).collect::<Vec<_>>().join(sep)
-    }
-
-    pub fn row_line(&self, r: usize, sep: &str) -> String {
-        self.rows[r].iter().map(|v| v.as_deref().unwrap_or("NULL")).collect::<Vec<_>>().join(sep)
-    }
-
-    pub fn to_csv(&self) -> String {
-        let mut s = self.columns.iter().map(|c| csv_field(&c.name)).collect::<Vec<_>>().join(",");
-        s.push_str("\r\n");
+    /// What Save Results As writes: CSV (RFC 4180 quoting) or tab-delimited
+    /// text, NULL as `NULL` like SSMS, lines ending CR LF.
+    pub fn save_text(&self, csv: bool, headers: bool, retain_crlf: bool) -> String {
+        let field = |v: &str| {
+            let v = if retain_crlf { v.to_string() } else { v.replace("\r\n", " ").replace(['\r', '\n'], " ") };
+            if csv { csv_field(&v) } else { v }
+        };
+        let sep = if csv { "," } else { "\t" };
+        let mut s = String::new();
+        if headers {
+            s.push_str(&self.columns.iter().map(|c| field(&c.name)).collect::<Vec<_>>().join(sep));
+            s.push_str("\r\n");
+        }
         for row in &self.rows {
-            let line: Vec<_> = row.iter().map(|v| v.as_deref().map(csv_field).unwrap_or_default()).collect();
-            s.push_str(&line.join(","));
+            s.push_str(&row.iter().map(|v| field(v.as_deref().unwrap_or("NULL"))).collect::<Vec<_>>().join(sep));
             s.push_str("\r\n");
         }
         s
@@ -186,8 +187,10 @@ pub(crate) struct QueryTab {
     /// Selection to put into the editor on the next frame.
     pub set_selection: Option<(usize, usize)>,
     pub scroll_to_cursor: bool,
-    /// (result set, row, column) of the selected grid cell.
-    pub cell: Option<(usize, usize, usize)>,
+    /// What is selected in the results grids.
+    pub grid_sel: Option<crate::grid::GridSel>,
+    /// The grid had the last click, so it gets Ctrl+C, Ctrl+A and the arrow keys.
+    pub grid_active: bool,
     pub focus_editor: bool,
     pub find: Option<FindBar>,
     /// Where "Results to File" writes once the run finishes.
@@ -416,6 +419,7 @@ pub(crate) enum AppMsg {
     Opened(PathBuf, String),
     SaveTo { tab: u64, path: PathBuf },
     ExportCsv { path: PathBuf, csv: String },
+    SaveResults { tab: u64, set: usize, path: PathBuf },
     RunToFile { tab: u64, path: PathBuf },
     Password { key: String, password: String },
     /// Who the current Kerberos ticket belongs to.
@@ -808,6 +812,11 @@ impl App {
         }
         if let Ok(text) = std::env::var("SQLCRAFT_TEST_TYPE") {
             let secs = std::env::var("SQLCRAFT_TEST_TYPE_AT").ok().and_then(|s| s.parse().ok()).unwrap_or(3);
+            // Key tokens: {copy} {copyh} {all} {down} {sdown} {right} {sright} become private-use characters.
+            let mut text = text;
+            for (i, t) in ["{copy}", "{copyh}", "{all}", "{down}", "{sdown}", "{right}", "{sright}"].iter().enumerate() {
+                text = text.replace(t, &char::from_u32(0xE000 + i as u32).unwrap_or(' ').to_string());
+            }
             self.test_type = Some((Instant::now() + std::time::Duration::from_secs(secs), text.chars().collect()));
         }
         let Ok(spec) = std::env::var("SQLCRAFT_TEST_OPEN") else { return };
@@ -1106,7 +1115,8 @@ impl App {
             selection: None,
             set_selection: None,
             scroll_to_cursor: false,
-            cell: None,
+            grid_sel: None,
+            grid_active: false,
             focus_editor: true,
             find: None,
             file_target: None,
@@ -1178,7 +1188,8 @@ impl App {
         tab.results.clear();
         tab.messages.clear();
         tab.order.clear();
-        tab.cell = None;
+        tab.grid_sel = None;
+        tab.grid_active = false;
         tab.show_results = true;
         tab.view = ResultsView::Messages;
         tab.outcome = None;
@@ -1460,17 +1471,20 @@ impl App {
         }
     }
 
-    pub(crate) fn export_csv(&self, csv: String) {
+    /// Save Results As...: the Save Grid Results dialog, CSV or tab-delimited text.
+    pub(crate) fn save_results(&self, tab: u64, set: usize) {
         let tx = self.msg_tx.clone();
         self.rt.spawn(async move {
             if let Some(f) = rfd::AsyncFileDialog::new()
-                .set_title("Export Results")
+                .set_title("Save Grid Results")
                 .set_file_name("Results.csv")
                 .add_filter("CSV (Comma delimited)", &["csv"])
+                .add_filter("Text (Tab delimited)", &["txt"])
+                .add_filter("All Files", &["*"])
                 .save_file()
                 .await
             {
-                let _ = tx.send(AppMsg::ExportCsv { path: f.path().to_path_buf(), csv });
+                let _ = tx.send(AppMsg::SaveResults { tab, set, path: f.path().to_path_buf() });
             }
         });
     }
@@ -1650,9 +1664,9 @@ impl App {
                 }
             }
             Cmd::SaveResults => {
-                let csv = self.current_tab().and_then(|t| t.results.first().map(|r| r.to_csv()));
-                match csv {
-                    Some(csv) => self.export_csv(csv),
+                let target = self.current_tab().filter(|t| !t.results.is_empty()).map(|t| (t.id, t.grid_sel.as_ref().map_or(0, |s| s.set)));
+                match target {
+                    Some((tab, set)) => self.save_results(tab, set),
                     None => self.notify("There are no results to save.", true),
                 }
             }
@@ -1694,6 +1708,15 @@ impl App {
                     }
                 }
                 AppMsg::SaveTo { tab, path } => self.write_tab(tab, path),
+                AppMsg::SaveResults { tab, set, path } => {
+                    let csv = !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("txt"));
+                    let text = self.tab(tab).and_then(|t| t.results.get(set)).map(|r| r.save_text(csv, true, self.settings.retain_crlf));
+                    match text.map(|t| std::fs::write(&path, t)) {
+                        Some(Ok(())) => self.notify(format!("Saved {}", path.display()), false),
+                        Some(Err(e)) => self.notify(format!("Could not save {}: {e}", path.display()), true),
+                        None => self.notify("The results are no longer there to save.", true),
+                    }
+                }
                 AppMsg::ExportCsv { path, csv } => match std::fs::write(&path, csv) {
                     Ok(()) => self.notify(format!("Saved {}", path.display()), false),
                     Err(e) => self.notify(format!("Could not save {}: {e}", path.display()), true),
@@ -2454,6 +2477,14 @@ impl eframe::App for App {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
     }
+}
+
+/// A result set for tests.
+#[cfg(test)]
+pub(crate) fn test_set(cols: &[&str], rows: &[&[Option<&str>]]) -> ResultSet {
+    let mut s = ResultSet::new(cols.iter().map(|c| ColumnInfo { name: (*c).into(), type_name: "nvarchar", numeric: false }).collect());
+    s.add_rows(rows.iter().map(|r| r.iter().map(|v| v.map(str::to_string)).collect()).collect());
+    s
 }
 
 #[cfg(test)]

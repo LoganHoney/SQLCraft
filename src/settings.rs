@@ -24,6 +24,10 @@ pub struct Settings {
     pub select_top: u32,
     /// Query > IntelliSense Enabled.
     pub intellisense: bool,
+    /// Results to Grid: Include column headers when copying or saving the results.
+    pub grid_headers: bool,
+    /// Results to Grid: Retain CR/LF on copy or save.
+    pub retain_crlf: bool,
 }
 
 impl Default for Settings {
@@ -37,6 +41,8 @@ impl Default for Settings {
             recent_files: Vec::new(),
             select_top: 1000,
             intellisense: true,
+            grid_headers: false,
+            retain_crlf: false,
         }
     }
 }
